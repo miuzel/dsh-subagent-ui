@@ -1,8 +1,12 @@
 // g-024 / att-002: the route-auth test.
 //
 // Real code on both sides: `lib/index.js` is the plugin under test, and the
-// host half is dsh 0.2.1-rc.2's own `HostConnectionService` (cordis Context,
+// host half is the INSTALLED host's own `HostConnectionService` (cordis Context,
 // real `admit`, real signed-cookie code) — no stand-ins for the admission logic.
+// The suite runs against either host generation, because the host changed the
+// service's SHAPE (see "HOST GENERATION SHAPES" below): 0.2.2 verifies the
+// credential inside the service, 0.2.3 in the `connection.authentication`
+// sub-service. Which one is driven is a capability probe, never a version check.
 //
 //   A. fetch face   — the plugin registers on `ctx.connection.fetch`; requests
 //                     reach it through the host's shared `/api` channel
@@ -348,8 +352,9 @@ const hostAuth = {
       return
     }
     // The host's `publishPeer` returns the peer id it just registered, and the
-    // cookie carries exactly that id so `admit` can find the peer again.
-    const id = holder.conn.publishPeer('none')
+    // cookie carries exactly that id so `admit` can find the peer again (on the
+    // registry generation the provider finds the Peer and returns it directly).
+    const id = mintOperatorPeer()
     const now = Date.now()
     const authority = new URL(`http://${request.headers.host}`).host
     response.writeHead(302, { 'set-cookie': `${exportedCookieName(authority)}=${encodeCookie({ version: 2, authority, issuedAt: now, expiresAt: now + 30 * DAY, id }, HOST_SECRET)}; Path=/` })
@@ -361,11 +366,81 @@ const hostAuth = {
 // `apply` additionally mounts the `/api` browser transport (which needs the full
 // web carrier), so the service is constructed directly; its `admit`, peer scopes
 // and `createSharedFetchHandler` are the host's own code.
+//
+// HOST GENERATION SHAPES. Credential verification lives in different places in
+// the two supported generations, and this file drives whichever one is actually
+// installed:
+//
+//   0.2.2 — `new HostConnectionService(ctx, trustedHosts, browserAuth)`: the
+//           SERVICE verifies, by calling the passed-in owner's
+//           `isAuthenticated` / `authenticateApi`, and it keeps the peer map
+//           that `admit` resolves a version-2 cookie's operator id through.
+//
+//   0.2.3 — `new HostConnectionService(ctx, trustedHosts)`: verification moved
+//           into the `connection.authentication` sub-service, which the service
+//           reads from its own context (`ctx['connection.authentication']`).
+//           A provider's `authenticate(request)` returns the Peer itself (or
+//           undefined for "not mine"), and the service keeps no peer map.
+//
+// The probe is CAPABILITY-based, never a version comparison: a host that exports
+// the credential-registry class has that sub-service, and its constructor no
+// longer takes the third argument. Both facts are required, so a host that ships
+// the class but still reads a passed-in owner keeps working the older way. A
+// wrong guess cannot pass silently: the scenarios below assert 401/200 end to
+// end through `admit`, so a service wired to the wrong shape fails them.
+const usesCredentialRegistry = typeof cm.ConnectionAuthentication === 'function' && cm.HostConnectionService.length !== 3
+
 const realCtx = new cordis.Context()
 realCtx.provide('webServer', { protocol: 'http:', host: '127.0.0.1', register: () => () => {} })
-const hostConnection = new cm.HostConnectionService(realCtx, [], hostAuth)
-hostConnection.browserAuth = hostAuth
+
+// The peers a version-2 (API) credential speaks for on a registry host: there the
+// provider hands back the Peer object, so the test owns the map the host's own
+// `host-authentication-token` owns. On the older host the service holds its own
+// map and only an id crosses the boundary, so this stays empty.
+const apiPeers = new Map()
+
+if (usesCredentialRegistry) {
+  const authentication = new cm.ConnectionAuthentication(realCtx)
+  // Mirrors the host's own provider (`dsh-host-authentication-token`): a
+  // version-1 browser session speaks for the shared owner Peer, a version-2
+  // credential for the Peer minted with it. The credentials are minted below
+  // with the host's own algorithm, so what this admits is what the host admits.
+  authentication.register({
+    authenticate(request) {
+      const secure = realCtx.get('webServer')?.protocol === 'https:'
+      if (hostAuth.isAuthenticated(request, secure)) return holder.conn.browserPeer
+      const id = hostAuth.authenticateApi(request, secure)
+      return id === undefined ? undefined : apiPeers.get(id)
+    },
+  })
+}
+
+const hostConnection = usesCredentialRegistry
+  ? new cm.HostConnectionService(realCtx, [])
+  : new cm.HostConnectionService(realCtx, [], hostAuth)
+if (!usesCredentialRegistry) hostConnection.browserAuth = hostAuth
 holder.conn = hostConnection
+
+// Mint the Peer a version-2 credential speaks for, through whichever peer
+// factory the installed service publishes: 0.2.2 registers the Peer inside the
+// service (`admit` resolves the cookie's id there), 0.2.3 returns whatever the
+// provider hands back, so the test keeps that map itself.
+function mintOperatorPeer() {
+  const connection = holder.conn
+  if (typeof connection.publishPeer === 'function') return connection.publishPeer('none')
+  const peer = connection.createPeer({ principal: { kind: 'owner' } })
+  apiPeers.set(peer.id, peer)
+  return peer.id
+}
+
+// Which host generation this run drove, recorded so the evidence names it.
+record('host-shape', {
+  driver: usesCredentialRegistry ? 'connection.authentication' : 'browserAuth argument',
+  registryClass: typeof cm.ConnectionAuthentication === 'function',
+  constructorArity: cm.HostConnectionService.length,
+  host: host.root,
+  resolvedVia: host.reason,
+})
 
 function makeWebServer() {
   const exact = new Map()
