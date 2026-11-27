@@ -7,7 +7,7 @@
 
 面向 DeepSeek Harness Web 的子代理管理插件。插件在会话标题栏提供一个紧凑的 `🧩 子代理 active/total` 入口，用于搜索、筛选、分组、排序、查看和批量归档当前运行时已发现的子代理。
 
-当前发布版本：**v1.9.1** —— 完整历史见 [`CHANGELOG.zh.md`](https://github.com/miuzel/dsh-subagent-ui/blob/HEAD/CHANGELOG.zh.md)（中文，回溯至 v1.0.1）与 [`CHANGELOG.md`](https://github.com/miuzel/dsh-subagent-ui/blob/HEAD/CHANGELOG.md)（English）。
+当前发布版本：**v1.13.0** —— 完整历史见 [`CHANGELOG.zh.md`](https://github.com/miuzel/dsh-subagent-ui/blob/HEAD/CHANGELOG.zh.md)（中文，回溯至 v1.0.1）与 [`CHANGELOG.md`](https://github.com/miuzel/dsh-subagent-ui/blob/HEAD/CHANGELOG.md)（English）。
 
 ## 安装
 
@@ -308,11 +308,15 @@ ctx.sessions.list.getSnapshot().byId[childId].projectionValues.modelSelection
 
 ## 兼容性
 
-v1.8.0 及以后版本支持 dsh **0.1.5-rc.3**、**0.1.6-alpha.2**、**0.1.7-rc.1**、**0.1.7-rc.2** 与 **0.2.0-rc.1**，并对所有 DeepSeek Harness 版本保持向后兼容。这些宿主分属两代接口——0.1.5-rc.3 与 0.1.6-alpha.2 仍发布 `subagentsByParent`、`refreshSubagents` 与 `setSubagentCatalogOpen`，而 0.1.7-rc.1 删除了 `sessions.setSubagentCatalogOpen`、把 `refreshSubagents(parentSessionId)` 改名为 `refreshProjections(sessionId)`、并把 `SessionListState.subagentsByParent` 换成父会话自身的 `subagentCatalog` 投影。插件对每一项都做能力探测，因此两代宿主各自走可用路径，**从不比较版本号**。
+v1.8.0 及以后版本支持 dsh **0.1.5-rc.3**、**0.1.6-alpha.2**、**0.1.7-rc.1**、**0.1.7-rc.2**、**0.2.0-rc.1**、**0.2.2-rc.1**、**0.2.2-rc.5** 与 **0.2.3-alpha.2**，并对所有 DeepSeek Harness 版本保持向后兼容。这些宿主分属两代接口——0.1.5-rc.3 与 0.1.6-alpha.2 仍发布 `subagentsByParent`、`refreshSubagents` 与 `setSubagentCatalogOpen`，而 0.1.7-rc.1 删除了 `sessions.setSubagentCatalogOpen`、把 `refreshSubagents(parentSessionId)` 改名为 `refreshProjections(sessionId)`、并把 `SessionListState.subagentsByParent` 换成父会话自身的 `subagentCatalog` 投影。插件对每一项都做能力探测，因此两代宿主各自走可用路径，**从不比较版本号**。
 
 **0.2.0-rc.1** 用同一套方法核对——以 **0.1.7-rc.1** 为基线逐包比对（23 个宿主包，外加 CLI、app-boot 与 web 前端），**不把 release note 当接口变更清单**——结论同样是**无需适配**：本插件读取的宿主面没有任何结构性变化。它注册的两个 slot 声明、模块加载壳及其种子 `require` 键、`subagentCatalog` / `subagent` / `subagentTiming` 三个投影（含世代性字段 `lastTurnCompleted`）、`subagentAddress` / `openResource` / `candidates`、`dsh plugin --profile web add` 流程，以及本插件用到的全部 21 个 `--dsw-*` token，都未变或仅纯增量；契约上唯一的新增是可选参数 `fork(onCreated)`（本插件不调用），而宿主 web graph 移除 `ui-schedule` 行既不触及本插件，也不影响它的 slot 屏蔽。两处差异可见但不构成破坏：面板与浮窗玻璃材质用到的暗色 token 改了取值；右侧栏服务的注册时刻比 0.1.7-rc.1 **更晚**（见下文「在右侧边栏打开子代理」）。
 
 **0.2.0-rc.1** 上实测面板渲染一致：父会话带 6 个目录子代理时，管理器列出全部 6 行及其目录标签、每行 `类型：可继续`、每行 `◫` 均可用；被挂载过的子会话，其已结束行显示空心绿环，并带该子代理自己的模型与用量数字——与同一份会话数据上的 **0.1.7-rc.1** 运行结果逐行一致；两版上点击 `◫` 都能把该子代理打开为右侧栏标签页。
+
+**0.2.2-rc.1** 起宿主在抽屉模式下给会话列加了静态 `transform`，任何非 `none` 的 transform 都会让该列成为 `position:fixed` 后代的包含块——1.12.0 因此把面板遮罩与活跃浮窗改走 **top layer**（manual popover、能力探测、`:popover-open` 规则重置 UA 几何），并在 **0.2.2-rc.5** 上复验：两个浮层照常可见、几何与测量一致。
+
+**0.2.3-alpha.2** 以 **0.2.2-rc.5** 为基线逐包比对（40 个 `@deepseek-ai/*` tarball，源码树 + 构建产物 + 前端 dist 三重），结论仍是**无需运行时适配**：sessions/`retain`、`subagentCatalog` / `subagent` / `subagentTiming` / `sessionStats`、sidebarRight、两条 header slot 契约、237 个 `--dsw-*` token、`AppFrame.module.css`（含抽屉的 `transform`）与聊天 DOM 锚点均未变。两处需要知道的变化：① 官方子代理入口从 `conversation.session.header.actions` **迁入新的 Session 面板**（`subagents` section，默认 docked）——本插件的 actions 遮蔽因此在 0.2.3 上成为惰性的 `null` cell（不报错、视觉同前），lineage 遮蔽继续生效；官方入口因此与插件的 header chip 并列显示，本插件不遮蔽宿主这一区域。② `HostConnectionService` 由三参变两参、凭据校验移入 `connection.authentication` 子服务——只影响插件自带的鉴权测试（现已按能力探测同时驱动两代），运行时行为不变。真机复验（隔离实例）：加载无报错，header 只剩 `🧩 子代理 x/y`，面板、工作区自动完成、提示词预览与默认开关、`◫` 侧栏全部可用，`<768px` 视口下遮罩仍以 top layer 覆盖整个视口（720×900 于 (0,0)）。
 
 **0.1.5-rc.3** 上实测无降级：全新实例 + 一个运行中子代理时，管理器在实时会话上正常打开，行显示目录标签、`类型：可继续`、具体模型 id、`◫`、暂停/隐藏/删除、渲染该子代理正在运行的 `bash` 工具的实时输出区，以及用量数字——控制台没有来自本插件的错误。
 
