@@ -23,6 +23,11 @@ declare const React: ReactLike
 declare const jsx: any
 declare const jsxs: any
 
+// Inlined by scripts/build.mjs from package.json.version into the same factory
+// scope; the runtime bundle never reads the manifest (tsc-only declaration —
+// the build ignores *.d.ts files).
+declare const PLUGIN_VERSION: string
+
 declare let sessionsRt: import('./types').SessionsRuntime | null
 
 // Declaration merge of the host's consumer-label map: the retain contract's

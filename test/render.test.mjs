@@ -237,6 +237,29 @@ assert.ok(text.includes('状态不可得'), 'no edge => status unavailable')
 assert.ok(!text.includes('已结束'), 'unavailable is not rendered as ended')
 results.visible = { family: text.includes('外部代理'), unavailable: text.includes('状态不可得') }
 
+// 1b. VERSION BADGE. The value is a build-time constant inlined from
+//     package.json — never a literal in src/ and never a runtime manifest read.
+//     The bundle is asserted too, so a stale or hand-edited bundle fails here.
+const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+assert.ok(typeof PACKAGE_VERSION === 'string' && /^\d+\.\d+\.\d+/.test(PACKAGE_VERSION), 'fixture: package.json carries a semver version')
+assert.ok(src.includes('const PLUGIN_VERSION = ' + JSON.stringify(PACKAGE_VERSION)), 'the bundle inlines the current package.json version at build time; version=' + PACKAGE_VERSION)
+for (const forbidden of ['package.json', 'import.meta', 'node:fs']) assert.ok(!src.includes(forbidden), 'the runtime bundle contains no ' + forbidden + ' (the value is inlined, not read at runtime)')
+assert.ok(src.includes('.dsh-sam-version{margin-left:auto;flex:none;white-space:nowrap'), 'the version badge is flex:none and never wraps, long prerelease suffixes included')
+const head = view.nodes.find(n => (n.props || {}).className === 'dsh-sam-head')
+assert.ok(head, 'the manager header renders')
+const headKids = head.props.children
+assert.strictEqual(headKids.length, 3, 'the header keeps [× close, title block] and appends exactly one badge; kids=' + headKids.length)
+assert.strictEqual((headKids[0].props || {}).className, 'dsh-sam-close', 'the close button stays first (existing order unchanged)')
+assert.strictEqual((headKids[1].props || {}).style.flex, 1, 'the title block keeps the remaining width')
+assert.strictEqual((headKids[1].props || {}).style.minWidth, 0, 'the title block can still shrink on a narrow panel')
+const versionBadge = headKids[2]
+assert.strictEqual((versionBadge.props || {}).className, 'dsh-sam-version', 'the badge is the last header child, i.e. right of the title row')
+assert.strictEqual(versionBadge.props.children, 'v' + PACKAGE_VERSION, 'the badge text is the injected constant, not a hard-coded version')
+assert.strictEqual(versionBadge.props.title, 'v' + PACKAGE_VERSION, 'the tooltip carries the same version')
+assert.strictEqual(versionBadge.props['aria-label'], 'v' + PACKAGE_VERSION, 'the accessible name carries the same version')
+assert.strictEqual(view.nodes.filter(n => (n.props || {}).className === 'dsh-sam-version').length, 1, 'exactly one version badge')
+results.version = 'v' + PACKAGE_VERSION
+
 // 2. a measured running edge: engine shown, stop offered, no continue/sidebar.
 ledgerPayload = { ok: true, active: [{ runId: 'run-1', id: ext.id, provider: 'claude-code', parentId: 'p1', seq: 1, startedAt: Date.now() }], ended: [] }
 view = await commit(stateFor(), { open: true, asideAddressOf: () => 'dsh-resource://subagentchat/session/x?parent=p1&mode=continuable', openAside: () => true })

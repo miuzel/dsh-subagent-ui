@@ -16,7 +16,11 @@ const dirty = paths => {
   }
 }
 
-const sourcesDirty = dirty(['src', 'scripts'])
+// package.json is part of the build inputs: scripts/build.mjs inlines its
+// version into the bundle, so a release bump followed by a rebuild must count
+// as a source change here. Without it the gate reports a stale bundle while
+// the sources are untouched (reproduced before this line was added).
+const sourcesDirty = dirty(['src', 'scripts', 'package.json'])
 const bundleDirty = dirty(['lib/client.js'])
 
 if (!sourcesDirty && bundleDirty) {
