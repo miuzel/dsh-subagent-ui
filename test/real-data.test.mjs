@@ -34,10 +34,9 @@ import assert from 'node:assert'
 import http from 'node:http'
 import { createHash, createHmac } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { createRequire } from 'node:module'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { createHostConnection, resolveHostPackages } from './host-connection.mjs'
 
 const SOURCE_HOME = process.env.DSH_REAL_HOME || ''
 if (!SOURCE_HOME) {
@@ -104,32 +103,10 @@ process.on('exit', () => {
 })
 
 // ------------------------------------------------------------ host packages
-const candidates = []
-const add = (root) => { if (root && !candidates.includes(root)) candidates.push(root) }
-add(process.env.DSH_HOST_PKGS)
-const bin = (process.env.PATH || '').split(':').map((d) => d && join(d, 'dsh')).find((p) => p && existsSync(p))
-if (bin) {
-  for (const target of [bin, realpathOrSelf(bin)]) {
-    const at = target.lastIndexOf('node_modules/@deepseek-ai/dsh')
-    if (at !== -1) {
-      const pkg = target.slice(0, at + 'node_modules/@deepseek-ai/dsh'.length)
-      add(join(pkg, 'node_modules'))
-      add(pkg)
-    }
-  }
-}
-const prefix = dirname(dirname(realpathOrSelf(process.execPath)))
-add(join(prefix, 'lib', 'node_modules'))
-add(prefix)
-function realpathOrSelf(p) { try { return realpathSync(p) } catch { return p } }
-function resolveFrom(root, specifier) { try { return pathToFileURL(createRequire(join(root, 'noop.js')).resolve(specifier)).href } catch { return undefined } }
-let host = null
-for (const root of candidates) {
-  const cordis = resolveFrom(root, '@deepseek-ai/cordis')
-  const connection = resolveFrom(root, '@deepseek-ai/dsh-client-connection')
-  const persist = resolveFrom(root, '@deepseek-ai/dsh-session-persistence-jsonl')
-  if (cordis && connection && persist) { host = { cordis, connection, persist }; break }
-}
+// The shared adapter resolves the host packages - and builds the host's
+// `HostConnectionService` in whichever generation shape is installed - so this
+// opt-in replay never hard-codes one host generation.
+const host = resolveHostPackages({ persist: '@deepseek-ai/dsh-session-persistence-jsonl' })
 if (!host) {
   console.log('SKIP real-data.test.mjs: no dsh host packages resolved; cannot mount the host persistence service.')
   process.exit(0)
@@ -246,14 +223,14 @@ function credentialOf(request) {
   if (encoded !== b64url(sign(body))) return undefined
   try { return JSON.parse(Buffer.from(body.replaceAll('-', '+').replaceAll('_', '/'), 'base64').toString('utf8')) } catch { return undefined }
 }
-const holder = { conn: undefined }
+const holder = { conn: undefined, mintOperatorPeer: undefined }
 const hostAuth = {
   isAuthenticated: (request) => credentialOf(request)?.version === 1,
   authenticateApi: (request) => { const payload = credentialOf(request); return payload?.version === 2 ? payload.id : undefined },
   authorizeConnect(request, response) {
     const match = /[?&]token=([^&]*)/.exec(request.url)
     if (!match || match[1] !== LAUNCH_TOKEN) { response.writeHead(401, {}); response.end(); return }
-    const id = holder.conn.publishPeer('none')
+    const id = holder.mintOperatorPeer()
     const authority = new URL(`http://${request.headers.host}`).host
     const now = Date.now()
     response.writeHead(302, { 'set-cookie': `${cookieName(authority)}=${encodeCookie({ version: 2, authority, issuedAt: now, expiresAt: now + 86400000, id }, HOST_SECRET)}; Path=/` })
@@ -265,10 +242,11 @@ function mintCookie(port) {
   hostAuth.authorizeConnect({ url: `/connect?token=${LAUNCH_TOKEN}`, headers: { host: `127.0.0.1:${port}` } }, { writeHead(status, headers) { captured.status = status; captured.headers = headers || {} }, end() {} })
   return captured.headers['set-cookie'].split(';')[0]
 }
-const root = new cordis.Context()
-const connection = new cm.HostConnectionService(root, [], hostAuth)
-connection.browserAuth = hostAuth
+const mountedHost = createHostConnection({ cordis, connection: cm, auth: hostAuth })
+const root = mountedHost.ctx
+const connection = mountedHost.connection
 holder.conn = connection
+holder.mintOperatorPeer = mountedHost.mintOperatorPeer
 const fiber = root.plugin({ name: 'dsh-subagent-workspace-ui', inject: [], apply: plugin.apply })
 await fiber
 await sleep(60)
