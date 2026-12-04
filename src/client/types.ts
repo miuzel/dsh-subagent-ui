@@ -149,6 +149,9 @@ export interface SubagentCatalogEntry {
   createdAt?: number
   mode?: string
   label?: string
+  /* dsh 0.2.2-rc.2 catalog v3: a display-only agent name (`agent-13`), optional
+     on the continuable/external arms and absent from every older host. */
+  name?: string
 }
 
 /** One shared projection value set plus its explicit-read lifecycle. */
@@ -187,11 +190,16 @@ export interface CatalogEntry {
   id: string
   mode?: SubagentMode
   label?: string
+  /* The catalog's optional display name, carried as `agentName` so the row's
+     own `name` (title, search, sort, category regex, aria-labels, delete and
+     newAgent prompts) keeps its existing meaning. */
+  agentName?: string
 }
 
 /** A catalog row: the session summary joined with its child-entry mode/label. */
 export type SubagentRow = SessionSummary & Partial<ModeInfo> & {
   name: string
+  agentName?: string
   parentCwd?: string
   /* Set only on an external row: the measured lifecycle state of its run. */
   external?: ExternalState

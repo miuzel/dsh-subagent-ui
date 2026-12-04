@@ -30,6 +30,13 @@ let childCells = new Map()
 let openOnce = false
 const setters = []
 const effects = []
+// Cleanups returned by effects that have actually run. The fake runtime has no
+// unmount of its own, so a fresh mount (the harness' equivalent) has to run the
+// previous mount's cleanups first — otherwise an interval registered by a
+// component that is no longer rendered keeps firing and writes into whatever
+// `cells` happens to be current, which is the whole-panel corruption this
+// list prevents (an ActiveFloat 1 s tick used to flip the manager's `open`).
+const effectCleanups = []
 // The factory body reads `document` as a free variable (the loader supplies its
 // globals that way), so the harness — which kept it only as `window.document` —
 // gives every boot the same stub in the module scope too.
@@ -160,7 +167,15 @@ function render(next, options, fresh) {
   state = next
   cursor = 0
   // React keeps hook state across re-renders; only a new mount starts empty.
-  if (fresh) { cells = {}; childCells = new Map() }
+  if (fresh) {
+    // Unmount the previous tree before mounting the new one, exactly like
+    // React: every effect that ran gets its cleanup, so no timer from an old
+    // mount can survive into the next test block.
+    for (const cleanup of effectCleanups.splice(0)) {
+      try { cleanup() } catch (error) { throw new Error('effect cleanup threw: ' + error.message) }
+    }
+    cells = {}; childCells = new Map()
+  }
   openOnce = Boolean(options && options.open)
   setters.length = 0
   effects.length = 0
@@ -191,7 +206,12 @@ async function commit(next, options, fresh) {
 // Effects run after the tree is committed, exactly like React; a poller that
 // sets state on the first pass then needs one more render to show it.
 function runEffects() {
-  for (const effect of effects.splice(0)) { try { effect() } catch (error) { throw new Error('effect threw: ' + error.message) } }
+  for (const effect of effects.splice(0)) {
+    try {
+      const cleanup = effect()
+      if (typeof cleanup === 'function') effectCleanups.push(cleanup)
+    } catch (error) { throw new Error('effect threw: ' + error.message) }
+  }
 }
 function collect(element) {
   const out = { nodes: [], text: [] }
@@ -1767,6 +1787,195 @@ results.promptNarrow = { css: true, media: true, control: true }
   assert.strictEqual(wsRows(view).length, 1, 'C11: row search still filters the list')
   assert.ok(view.text.join(' ').includes('child in B'), 'C11: the matching row is the one shown')
   results.wsComboboxC11 = { backdrop: true, batch: true, collapsed: true, search: true }
+}
+
+/* ================================================================== */
+/* g-037: show the catalog's optional `name` (agent-13) on the list    */
+/* row and the active float. It is a display-only secondary label:     */
+/* row.name keeps carrying the title/search/sort/regex/aria/delete/     */
+/* newAgent semantics, and a missing/empty/non-string name must leave   */
+/* zero trace (never `undefined`/`null`).                              */
+/* ================================================================== */
+{
+  const g37Parent = { id: 'p1', origin: 'user', title: 'Parent', cwd: '/work', updatedAt: Date.now() }
+  const g37ExtId = 'ext-named-37'
+  const g37OneShotId = 'session-oneshot-37'
+  const g37Child = (id, title, running) => ({ id, parentId: 'p1', origin: 'subagent', title, cwd: '/work', updatedAt: Date.now(), running })
+  const g37Catalog = (nameOverrides) => [
+    { id: 'session-c1', createdAt: 1, mode: 'continuable', label: 'local child', name: 'agent-13' },
+    { id: g37ExtId, createdAt: 2, mode: 'external', label: 'codex task', name: 'agent-14' },
+    { id: g37OneShotId, createdAt: 3, mode: 'one-shot', label: 'one-shot child' },
+  ].map(entry => (nameOverrides && Object.prototype.hasOwnProperty.call(nameOverrides, entry.id) ? { ...entry, name: nameOverrides[entry.id] } : entry))
+  const g37State = (entries) => ({
+    byId: {
+      p1: g37Parent,
+      'session-c1': g37Child('session-c1', 'local child', true),
+      [g37OneShotId]: g37Child(g37OneShotId, 'one-shot child', false),
+    },
+    current: 'p1',
+    projectionsBySession: { p1: { values: { subagentCatalog: entries || g37Catalog() } } },
+  })
+  const g37NameNodes = view => view.nodes.filter(n => typeof (n.props || {}).className === 'string' && n.props.className.split(' ').includes('dsh-sam-agent-name'))
+  const g37NameText = view => g37NameNodes(view).map(n => String((n.props || {}).children))
+  const g37TitleRows = view => view.nodes.filter(n => (n.props || {}).className === 'dsh-sam-title').map(n => ((n.props || {}).children || {}).props.children)
+  const g37TitleOf = (view, title) => g37TitleRows(view).find(kids => Array.isArray(kids) && kids[0] === title)
+  const g37ButtonLabel = (view, label) => view.nodes.some(n => n.tag === 'button' && String((n.props || {}).children) === label)
+  const g37SearchInput = view => view.nodes.find(n => n.tag === 'input' && String((n.props || {}).placeholder || '').startsWith('搜索名称'))
+  const g37NoUndefined = (text, label) => {
+    assert.ok(!text.includes('undefined'), label + ': the rendered text must not contain undefined')
+    assert.ok(!text.includes('null'), label + ': the rendered text must not contain null')
+  }
+  storedPrefs = JSON.stringify({ filterCollapsed: false })
+  ledgerPayload = { ok: true, active: [{ runId: 'r-g37', id: g37ExtId, provider: 'codex', parentId: 'p1', seq: 1, startedAt: Date.now() }], ended: [] }
+  const g37FetchBefore = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const target = String(url)
+    if (target.startsWith('/api/dsh-subagent-workspace-ui/external-status')) return { ok: true, status: 200, json: async () => ledgerPayload }
+    return { ok: true, status: 200, json: async () => ({ ok: true, root: 'read', present: [], absent: [], unavailable: [] }) }
+  }
+  cells = {}; childCells = new Map()
+
+  // C1/C4/C6 — named continuable + named external on the panel title row,
+  // BEFORE the session id, while row.name stays the label/title.
+  let g37View = await commit(g37State(), { open: true }, true)
+  const g37Text = g37View.text.join(' ')
+  assert.deepStrictEqual(g37NameText(g37View).sort(), ['agent-13', 'agent-14'], 'C1: the two named catalog fixtures render their name; got=' + JSON.stringify(g37NameText(g37View)))
+  assert.strictEqual(ROWS(g37View).length, 3, 'C1: continuable + external + one-shot rows all render')
+  g37NoUndefined(g37Text, 'C2')
+  const g37LocalTitle = g37TitleOf(g37View, 'local child')
+  assert.ok(g37LocalTitle, 'C4: the continuable row title is still the catalog label')
+  const g37LocalName = g37LocalTitle.find(child => child && (child.props || {}).className === 'dsh-sam-agent-name')
+  assert.ok(g37LocalName, 'C1: the name sits inside the row title line')
+  assert.strictEqual(g37LocalName.tag, 'small', 'C1: the name is the existing small-text element')
+  assert.strictEqual(g37LocalName.props.children, 'agent-13', 'C1: the name is the raw catalog string')
+  assert.strictEqual(g37LocalTitle[0], 'local child', 'C4: row.name still carries the label, not the catalog name')
+  const g37ExtTitle = g37TitleOf(g37View, 'codex task')
+  assert.ok(g37ExtTitle && g37ExtTitle.some(child => child && (child.props || {}).className === 'dsh-sam-agent-name' && child.props.children === 'agent-14'), 'C1: the named external row also renders its name')
+  const g37NameAt = g37View.nodes.findIndex(n => (n.props || {}).className === 'dsh-sam-agent-name')
+  const g37SessionIdAt = g37View.nodes.findIndex(n => (n.props || {}).className === 'dsh-sam-session-id')
+  assert.ok(g37NameAt >= 0 && g37NameAt < g37SessionIdAt, 'C6: the name precedes the session-id so a long name ellipsizes without pushing the id out; name=' + g37NameAt + ' id=' + g37SessionIdAt)
+  const g37OneShotTitle = g37TitleOf(g37View, 'one-shot child')
+  assert.ok(g37OneShotTitle, 'C2: the one-shot row still renders')
+  assert.ok(!g37OneShotTitle.some(child => child && (child.props || {}).className === 'dsh-sam-agent-name'), 'C2: a one-shot entry renders no name tag')
+  assert.ok(g37Text.includes('一次性'), 'C2: the one-shot badge is untouched')
+
+  // C4 — the shared row.name behaviours: search does NOT match the name, but
+  // still matches the label; aria/delete labels are built from row.name.
+  // A local-only catalog is used here because an external row deliberately
+  // bypasses the text filter (pre-existing behaviour), which would mask this
+  // assertion.
+  const g37LocalCatalog = g37Catalog().filter(entry => entry.mode !== 'external')
+  cells = {}; childCells = new Map()
+  let g37Search = await commit(g37State(g37LocalCatalog), { open: true }, true)
+  g37SearchInput(g37Search).props.onChange({ target: { value: 'agent-13' } })
+  g37Search = await commit(g37State(g37LocalCatalog), { open: true })
+  assert.strictEqual(ROWS(g37Search).length, 0, 'C4: search does not match the display name (it still searches row.name)')
+  assert.ok(g37Search.text.join(' ').includes('没有符合条件的子代理'), 'C4: the no-match state is the same one search always produced')
+  cells = {}; childCells = new Map()
+  let g37SearchLabel = await commit(g37State(g37LocalCatalog), { open: true }, true)
+  g37SearchInput(g37SearchLabel).props.onChange({ target: { value: 'local child' } })
+  g37SearchLabel = await commit(g37State(g37LocalCatalog), { open: true })
+  assert.strictEqual(ROWS(g37SearchLabel).length, 1, 'C4: the label search still matches the local row; rows=' + ROWS(g37SearchLabel).length)
+  assert.ok(g37SearchLabel.text.join(' ').includes('local child'), 'C4: the matching label row is shown')
+  const g37Labels = g37View.nodes.filter(n => n.tag === 'button').map(n => String((n.props || {})['aria-label'] || ''))
+  assert.ok(g37Labels.includes('暂停 local child'), 'C4: the pause aria-label still names row.name; labels=' + JSON.stringify(g37Labels.slice(0, 8)))
+  assert.ok(g37Labels.includes('删除 local child'), 'C4: the delete aria-label still names row.name')
+  assert.ok(g37Labels.every(label => !label.includes('agent-13')), 'C4: no aria-label leaked the catalog name')
+  assert.ok(g37ButtonLabel(g37View, '⊘ 隐藏'), 'C4: the hide action still renders')
+  // The catalog reader itself: agentName is a NEW field, no `name` is written.
+  const g37CatalogEntries = api.catalogEntriesOf(g37State(), 'p1')
+  assert.deepStrictEqual(g37CatalogEntries.map(entry => entry.agentName), ['agent-13', 'agent-14', undefined], 'C5: the single catalog reader passes the optional name through')
+  assert.ok(g37CatalogEntries.every(entry => !('name' in entry)), 'C4: the reader never writes a `name` field (row.name stays owned by the manager)')
+  const g37ExtRows = api.externalRowsOf(key => key, g37State(), { [g37ExtId]: { status: 'running' } }, [], undefined)
+  assert.strictEqual(g37ExtRows.length, 1, 'C5: the session-less external row is still synthesized')
+  assert.strictEqual(g37ExtRows[0].name, 'codex task', 'C4: its row.name remains the label')
+  assert.strictEqual(g37ExtRows[0].agentName, 'agent-14', 'C1: its agentName travels separately')
+
+  // C3 — the active float shows the same secondary label. It is mounted
+  // DIRECTLY from the real row data instead of going through the manager's
+  // `open` hook: the float is its own presentational component, so this
+  // assertion cannot be perturbed by another component's state (the earlier
+  // form depended on the manager starting closed, which a leaked timer could
+  // flip). The hook effects are deliberately discarded here — the float's
+  // interval/popover/retain work belongs to its mount tests, not this one.
+  const g37EntryOf = title => g37CatalogEntries.find(entry => entry.label === title)
+  const g37RunningRow = entry => ({ id: entry.id, parentId: 'p1', origin: 'subagent', title: entry.label, label: entry.label, name: entry.label, agentName: entry.agentName, mode: entry.mode, cwd: '/work', createdAt: Date.now(), updatedAt: Date.now(), running: true })
+  const g37FloatRows = [
+    g37RunningRow(g37EntryOf('local child')),
+    ...api.externalRowsOf(key => key, g37State(), { [g37ExtId]: { status: 'running' } }, [], undefined).map(row => ({ ...row, running: true })),
+  ]
+  const g37FloatTr = (key, params) => { const template = zh[key] !== undefined ? zh[key] : `<${key}>`; return params ? template.replace(/\{(\w+)\}/g, (_, name) => String(params[name] === undefined ? `{${name}}` : params[name])) : template }
+  const g37FloatCells = {}
+  const g37RenderFloat = rows => {
+    const savedCursor = cursor, savedCells = cells, savedEffects = effects.splice(0)
+    cursor = 0
+    cells = g37FloatCells
+    try {
+      return collect(api.ActiveFloat({ t: g37FloatTr, rows, openRow() {}, onHide() {}, stopAgent() {}, stopAllAgents() {}, stoppingIds: new Set(), liveEnabled: false, onLiveChange() {}, liveCap: 0 }))
+    } finally {
+      effects.splice(0)
+      effects.push(...savedEffects)
+      cells = savedCells
+      cursor = savedCursor
+    }
+  }
+  const g37FloatView = g37RenderFloat(g37FloatRows)
+  assert.ok(g37FloatView.nodes.some(n => (n.props || {}).className === 'dsh-sam-active-float'), 'C3: the active float renders')
+  assert.deepStrictEqual(g37NameText(g37FloatView).sort(), ['agent-13', 'agent-14'], 'C3: both running rows show their name in the float')
+  g37NoUndefined(g37FloatView.text.join(' '), 'C3')
+  const g37FloatNameTags = g37NameNodes(g37FloatView).map(n => n.tag)
+  assert.deepStrictEqual(g37FloatNameTags, ['span', 'span'], 'C3: the float uses the inline tag inside its title line')
+  const g37PlainFloat = g37RenderFloat(g37FloatRows.map(row => ({ ...row, agentName: undefined })))
+  assert.strictEqual(g37NameNodes(g37PlainFloat).length, 0, 'C3: no name => the float renders zero name tags')
+  g37NoUndefined(g37PlainFloat.text.join(' '), 'C3-plain')
+
+  // C2 — empty / whitespace / non-string names render nothing anywhere, and
+  // the "no undefined" assertion is proven to have teeth against a leak.
+  cells = {}; childCells = new Map()
+  const g37Blank = await commit(g37State(g37Catalog({ 'session-c1': '', [g37ExtId]: 123 })), { open: true }, true)
+  assert.strictEqual(g37NameNodes(g37Blank).length, 0, 'C2: empty and non-string names produce no element')
+  g37NoUndefined(g37Blank.text.join(' '), 'C2-empty')
+  cells = {}; childCells = new Map()
+  const g37Whitespace = await commit(g37State(g37Catalog({ 'session-c1': '   ', [g37ExtId]: '' })), { open: true }, true)
+  assert.strictEqual(g37NameNodes(g37Whitespace).length, 0, 'C2: a whitespace-only name is treated as absent, like an empty one')
+  g37NoUndefined(g37Whitespace.text.join(' '), 'C2-whitespace')
+  const g37Leak = `local child agent-13 ${undefined}`
+  assert.ok(g37Leak.includes('undefined'), 'C2 CONTROL: the undefined-substring guard would catch a leaked name')
+
+  // C5 — a legacy host catalog has no name field at all: no name tag, no
+  // undefined, and the legacy row still renders exactly as before.
+  const g37Legacy = {
+    byId: { p1: g37Parent, 'session-c1': g37Child('session-c1', 'legacy child', false) },
+    current: 'p1',
+    subagentsByParent: { p1: { entries: [{ kind: 'child', id: 'session-c1', mode: 'continuable', label: 'legacy child' }] } },
+  }
+  cells = {}; childCells = new Map()
+  const g37LegacyView = await commit(g37Legacy, { open: true }, true)
+  assert.strictEqual(ROWS(g37LegacyView).length, 1, 'C5: the legacy host row still renders')
+  assert.strictEqual(g37NameNodes(g37LegacyView).length, 0, 'C5: a host without the name field has zero degradation trace')
+  g37NoUndefined(g37LegacyView.text.join(' '), 'C5-legacy')
+
+  // C6/C7 — the placement/style contract: existing tertiary token, smaller
+  // than the main label, single-line ellipsis, no i18n key added.
+  const g37Css = (libSrc.match(/\.dsh-sam-agent-name\{([^}]*)\}/) || [])[1] || ''
+  assert.ok(/color:var\(--dsw-alias-label-tertiary\)/.test(g37Css), 'C6: the name uses the existing tertiary label token; got ' + g37Css)
+  assert.ok(/font-size:10px/.test(g37Css), 'C6: the name is smaller than the 13px row title')
+  assert.ok(/white-space:nowrap/.test(g37Css) && /overflow:hidden/.test(g37Css) && /text-overflow:ellipsis/.test(g37Css), 'C6: a long name is cut by the container ellipsis, single line')
+  assert.ok(/max-width:32%/.test(g37Css), 'C6: the list-side effective bound is max-width:32% (the title is inline flow, not a flex container), with the name before the session-id in DOM order')
+  assert.ok(/min-width:0/.test(g37Css) && /flex:0 1 auto/.test(g37Css), 'C6: the shared rule also carries the float-side flex/min-width so the 360px float shrinks the name before its actions')
+  const g37FloatCss = (libSrc.match(/\.dsh-sam-active-title \.dsh-sam-agent-name\{([^}]*)\}/) || [])[1] || ''
+  assert.ok(/max-width:38%/.test(g37FloatCss), 'C6: the 360px float keeps its own bound; got ' + g37FloatCss)
+  assert.ok(!Object.keys(zh).some(key => key.includes('agentName')), 'C7: no i18n key was added for the raw name')
+  assert.deepStrictEqual(Object.keys(zh), Object.keys(en), 'C7: zh/en key order parity is unchanged')
+  globalThis.fetch = g37FetchBefore
+  ledgerPayload = { ok: true, active: [], ended: [] }
+  results.subagentName = {
+    list: ['agent-13', 'agent-14'],
+    float: ['agent-13', 'agent-14'],
+    oneShot: 'no tag',
+    sharedRowName: 'search/aria unchanged',
+    degraded: 'empty/non-string/legacy: zero trace',
+  }
 }
 
 // Every assertion above has already thrown by the time this line runs, so

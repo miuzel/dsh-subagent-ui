@@ -124,7 +124,14 @@ export const projectionMode=(s:SessionSummary|undefined)=>{const raw=s?.projecti
 // to be dropped here, which demoted those children to mode-less rows the manager
 // could not label — the whole reason external agents were invisible.
 const knownMode:(mode:unknown)=>SubagentMode|undefined=mode=>mode==='one-shot'||mode==='continuable'||mode==='external'?mode:undefined
-export const catalogEntriesOf=(state:SessionState|undefined,parentId:string)=>{const legacy=state?.subagentsByParent?.[parentId]?.entries;if(Array.isArray(legacy))return legacy.filter(e=>e.kind==='child').map(e=>({id:e.id,mode:knownMode(e.mode),label:e.label}));const projected=state?.byId?.[parentId]?.projectionValues?.subagentCatalog??state?.projectionsBySession?.[parentId]?.values?.subagentCatalog;return Array.isArray(projected)?projected.filter(e=>e&&e.id).map(e=>({id:e.id,mode:knownMode(e.mode),label:e.label})):[]}
+// The catalog's optional `name` (dsh 0.2.2-rc.2, catalog v3) is DISPLAY-ONLY:
+// only a non-empty string is accepted, and it travels as `agentName` so the
+// row's `name` — shared by search, name sort, custom-category regex,
+// aria-labels, delete confirmations and the newAgent notice — is never touched.
+// Absent / empty / whitespace-only / non-string folds to undefined, which
+// renders nothing at all (never `undefined`/`null`).
+const catalogNameOf=(value:unknown)=>typeof value==='string'&&value.trim()?value:undefined
+export const catalogEntriesOf=(state:SessionState|undefined,parentId:string)=>{const legacy=state?.subagentsByParent?.[parentId]?.entries;if(Array.isArray(legacy))return legacy.filter(e=>e.kind==='child').map(e=>({id:e.id,mode:knownMode(e.mode),label:e.label}));const projected=state?.byId?.[parentId]?.projectionValues?.subagentCatalog??state?.projectionsBySession?.[parentId]?.values?.subagentCatalog;return Array.isArray(projected)?projected.filter(e=>e&&e.id).map(e=>({id:e.id,mode:knownMode(e.mode),label:e.label,agentName:catalogNameOf(e.name)})):[]}
 export const catalogEntryOf=(state:SessionState|undefined,parentId:string,childId:string)=>catalogEntriesOf(state,parentId).find(e=>e.id===childId)
 // Every parent Session that publishes a direct-child catalog, paired with that
 // parent's own entries. `modeMap` folds the entries by child id and DROPS the
@@ -247,7 +254,7 @@ export const externalRowsOf=(tr:Tr,state:SessionState|undefined,externalStates:E
       // "unknown workspace" while its parent lives in a real one.
       const cwd=owner.cwd||parent.cwd
       seen.add(entry.id)
-      rows.push({id:entry.id,parentId,origin:'external',name:entry.label||short(tr,entry.id),mode:'external',label:entry.label,createdAt:startedAt||undefined,updatedAt:startedAt,cwd,parentCwd:cwd,running:false,external})
+      rows.push({id:entry.id,parentId,origin:'external',name:entry.label||short(tr,entry.id),agentName:entry.agentName,mode:'external',label:entry.label,createdAt:startedAt||undefined,updatedAt:startedAt,cwd,parentCwd:cwd,running:false,external})
     })
   })
   return rows
