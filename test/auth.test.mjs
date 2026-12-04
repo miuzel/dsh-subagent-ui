@@ -34,183 +34,17 @@
 // `FORGED` is a credential that rung admitted and that must now be 401.
 //
 // WHERE THE HOST HALF COMES FROM. The host half is two packages the host ships:
-// `@deepseek-ai/cordis` (a peer dependency here, so the repository's own
-// node_modules usually has it) and `@deepseek-ai/dsh-client-connection` (NOT a
-// dependency of this package, so it exists only inside a dsh installation).
-// `hostPackages()` resolves both without any machine-specific path, in this
-// order:
-//
-//   1. `DSH_HOST_PKGS`            — an explicit override; wins when it resolves.
-//   2. this repository's own      — createRequire against the CWD, i.e. the
-//                                   copy `pnpm install` put in node_modules.
-//   3. the dsh CLI's own install  — `which dsh` on every PATH entry, then the
-//                                   realpath of the launcher, up to the
-//                                   `@deepseek-ai/dsh` package directory, then
-//                                   that package's nested `node_modules`.
-//   4. common global roots        — the sibling of the running `node` binary,
-//                                   `$NPM_CONFIG_PREFIX/lib/node_modules`, and
-//                                   the usual fnm/nvm/volta/HOME locations.
-//
-// Each candidate is accepted only if `dsh-client-connection` resolves through
-// it, so a partial hit never fakes a host. When NO candidate works the harness
-// prints one `SKIP` line and exits 0 — a machine without a dsh installation has
-// nothing to test here — but a candidate that resolves is always run for real.
+// `@deepseek-ai/cordis` (a peer dependency here) and
+// `@deepseek-ai/dsh-client-connection` (only inside a dsh installation). The
+// shared `test/host-connection.mjs` resolves both from one root - so the cordis
+// the plugin runs on and the service built here are the same copy - and builds
+// the service in whichever generation shape is installed. When no candidate
+// resolves, this harness prints one SKIP line and exits 0; a candidate that
+// resolves is always run for real.
 import assert from 'node:assert'
 import http from 'node:http'
 import { createHash, createHmac } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
-import { createRequire } from 'node:module'
-import { readdirSync, realpathSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-
-const CORDIS_SPECIFIER = '@deepseek-ai/cordis'
-const CONNECTION_SPECIFIER = '@deepseek-ai/dsh-client-connection'
-
-// The two host packages are resolved SYMMETRICALLY from one root, so the cordis
-// Context the plugin runs on and the HostConnectionService built here are the
-// same copy of cordis (two copies would be two Context classes).
-const candidates = []
-const seen = new Set()
-function addCandidate(reason, root) {
-  if (!root || seen.has(root)) return
-  seen.add(root)
-  candidates.push({ reason, root })
-}
-
-// `@deepseek-ai/dsh/lib/bin.js` -> `.../node_modules/@deepseek-ai/dsh` -> its
-// own `node_modules` (where the host keeps its dependency tree), then the
-// package directory itself (for layouts that hoist the host's deps to the
-// install prefix, resolvable from there through the parent chain).
-const DSH_PACKAGE_SEGMENT = 'node_modules/@deepseek-ai/dsh'
-function hostRootsFromDshEntry(entry) {
-  const index = entry.lastIndexOf(DSH_PACKAGE_SEGMENT)
-  if (index === -1) return []
-  const packageDir = entry.slice(0, index + DSH_PACKAGE_SEGMENT.length)
-  return [join(packageDir, 'node_modules'), packageDir]
-}
-
-// A `node_modules` directory, plus the two shapes a bin directory takes: the
-// `bin/` of a global prefix and the `node_modules/.bin` of a local install.
-function hostRootsFromBin(binPath) {
-  const roots = [binPath, join(binPath, '..')]
-  if (dirname(binPath) === 'node_modules') roots.push(join(binPath, 'lib', 'node_modules'))
-  return roots
-}
-
-function tryResolveEsm(root, specifier) {
-  try {
-    return pathToFileURL(createRequire(join(root, 'noop.js')).resolve(specifier)).href
-  } catch {
-    return undefined
-  }
-}
-
-// Resolve both host packages from `root`, or nothing if either is absent.
-function resolveHostPair(root) {
-  const cordisUrl = tryResolveEsm(root, CORDIS_SPECIFIER)
-  const connectionUrl = tryResolveEsm(root, CONNECTION_SPECIFIER)
-  if (!cordisUrl || !connectionUrl) return undefined
-  return { cordisUrl, connectionUrl }
-}
-
-function collectCandidates() {
-  const override = process.env.DSH_HOST_PKGS
-  if (override) addCandidate('DSH_HOST_PKGS', override)
-
-  // 2. The repository's own dependency tree (the cordis peer; the connection
-  //    package only if someone installed it locally).
-  addCandidate('repository node_modules', process.cwd())
-
-  // 3. The dsh CLI on PATH, resolved through the filesystem it really lives on.
-  //    Both the launcher and its realpath are tried, because fnm/nvm expose
-  //    symlinks whose target is what names the install prefix.
-  const dshBin = findOnPath('dsh') || findDshViaShell()
-  if (dshBin) {
-    for (const target of [dshBin, realpathOrSelf(dshBin)]) {
-      for (const root of hostRootsFromDshEntry(target)) addCandidate(`dsh CLI (${target})`, root)
-      for (const root of hostRootsFromBin(dirname(target))) addCandidate('dsh CLI prefix', root)
-    }
-  }
-
-  // 4. Common global roots: the running node's own prefix, npm's configured
-  //    prefix, the version managers' install trees, and HOME.
-  for (const root of hostRootsFromBin(dirname(realpathOrSelf(process.execPath)))) addCandidate('node binary prefix', root)
-  const npmPrefix = process.env.npm_config_prefix || process.env.NPM_CONFIG_PREFIX
-  if (npmPrefix) addCandidate('NPM_CONFIG_PREFIX', join(npmPrefix, 'lib', 'node_modules'))
-  for (const root of versionManagerRoots()) addCandidate('version manager', root)
-  const home = process.env.HOME || process.env.USERPROFILE
-  if (home) {
-    addCandidate('HOME pnpm global', join(home, '.local', 'share', 'pnpm', 'global', '5', 'node_modules'))
-    addCandidate('HOME', home)
-  }
-}
-
-// fnm, nvm and volta keep one full node installation per version, and a global
-// `dsh` lives in that installation's `lib/node_modules`.
-function versionManagerRoots() {
-  const roots = []
-  const list = (dir) => {
-    try {
-      return readdirSync(dir)
-    } catch {
-      return []
-    }
-  }
-  const fnmDir = process.env.FNM_DIR || (process.env.HOME && join(process.env.HOME, '.local', 'share', 'fnm'))
-  if (fnmDir) for (const version of list(join(fnmDir, 'node-versions'))) roots.push(join(fnmDir, 'node-versions', version, 'installation', 'lib', 'node_modules'))
-  if (process.env.NVM_DIR) for (const version of list(join(process.env.NVM_DIR, 'versions', 'node'))) roots.push(join(process.env.NVM_DIR, 'versions', 'node', version, 'lib', 'node_modules'))
-  if (process.env.VOLTA_HOME) roots.push(join(process.env.VOLTA_HOME, 'tools', 'image', 'node'))
-  return roots
-}
-
-function realpathOrSelf(path) {
-  try {
-    return realpathSync(path)
-  } catch {
-    return path
-  }
-}
-
-function findOnPath(name) {
-  const pathValue = process.env.PATH || ''
-  for (const dir of pathValue.split(process.platform === 'win32' ? ';' : ':')) {
-    if (!dir) continue
-    for (const fileName of process.platform === 'win32' ? [`${name}.cmd`, `${name}.exe`, name] : [name]) {
-      const full = join(dir, fileName)
-      try {
-        if (statSync(full).isFile() || statSync(realpathOrSelf(full)).isFile()) return full
-      } catch {
-        continue
-      }
-    }
-  }
-  return undefined
-}
-
-// Final fallback: let the platform expand the command, in case `dsh` is a shell
-// function/alias resolved only by the login shell.
-function findDshViaShell() {
-  try {
-    const out = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['dsh'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-    return out.split(/\r?\n/u).map((line) => line.trim()).find(Boolean)
-  } catch {
-    return undefined
-  }
-}
-
-// Resolve both host packages from the candidates in order, first hit wins; a
-// candidate that lacks either package is not a host and is skipped.
-function hostPackages() {
-  collectCandidates()
-  const tried = []
-  for (const candidate of candidates) {
-    const pair = resolveHostPair(candidate.root)
-    if (pair) return { ...pair, reason: candidate.reason, root: candidate.root }
-    tried.push(candidate.root)
-  }
-  return { tried }
-}
+import { CONNECTION_SPECIFIER, createHostConnection, resolveHostPackages } from './host-connection.mjs'
 
 // A closed reader (`node test/auth.test.mjs | head`) must not fail this harness.
 // The plugin writes to stdout from inside `apply` and from timers it leaves
@@ -241,8 +75,8 @@ function writeOut(text) {
   })
 }
 
-const host = hostPackages()
-if (!host.cordisUrl) {
+const host = resolveHostPackages()
+if (!host.cordis) {
   // Not a failure: this machine simply has no dsh installation to test the
   // host half against. Say so in ONE line, and say where we looked.
   console.log(`SKIP auth.test.mjs: no dsh host packages found (${CONNECTION_SPECIFIER} did not resolve from any of ${host.tried.length} candidate roots). Set DSH_HOST_PKGS to the host's @deepseek-ai directory to run it. Tried:`)
@@ -250,8 +84,8 @@ if (!host.cordisUrl) {
   process.exit(0)
 }
 
-const cordis = await import(host.cordisUrl)
-const cm = await import(host.connectionUrl)
+const cordis = await import(host.cordis)
+const cm = await import(host.connection)
 
 const plugin = await import(new URL('../lib/index.js', import.meta.url).href)
 await plugin.ready()
@@ -295,7 +129,6 @@ const DAY = 24 * 60 * 60 * 1000
 // operator to be a live peer, which `/connect` publishes). Signatures and the
 // authority binding are verified here with the host secret, so a credential this
 // admits is one the real host would admit, for the same reason.
-const holder = { conn: undefined }
 
 function readHeader(headers, name) {
   return typeof headers.get === 'function' ? headers.get(name) ?? undefined : headers[name]
@@ -365,79 +198,24 @@ const hostAuth = {
 // A real HostConnectionService over a real cordis Context. The host's own
 // `apply` additionally mounts the `/api` browser transport (which needs the full
 // web carrier), so the service is constructed directly; its `admit`, peer scopes
-// and `createSharedFetchHandler` are the host's own code.
-//
-// HOST GENERATION SHAPES. Credential verification lives in different places in
-// the two supported generations, and this file drives whichever one is actually
-// installed:
-//
-//   0.2.2 — `new HostConnectionService(ctx, trustedHosts, browserAuth)`: the
-//           SERVICE verifies, by calling the passed-in owner's
-//           `isAuthenticated` / `authenticateApi`, and it keeps the peer map
-//           that `admit` resolves a version-2 cookie's operator id through.
-//
-//   0.2.3 — `new HostConnectionService(ctx, trustedHosts)`: verification moved
-//           into the `connection.authentication` sub-service, which the service
-//           reads from its own context (`ctx['connection.authentication']`).
-//           A provider's `authenticate(request)` returns the Peer itself (or
-//           undefined for "not mine"), and the service keeps no peer map.
-//
-// The probe is CAPABILITY-based, never a version comparison: a host that exports
-// the credential-registry class has that sub-service, and its constructor no
-// longer takes the third argument. Both facts are required, so a host that ships
-// the class but still reads a passed-in owner keeps working the older way. A
-// wrong guess cannot pass silently: the scenarios below assert 401/200 end to
-// end through `admit`, so a service wired to the wrong shape fails them.
-const usesCredentialRegistry = typeof cm.ConnectionAuthentication === 'function' && cm.HostConnectionService.length !== 3
-
-const realCtx = new cordis.Context()
-realCtx.provide('webServer', { protocol: 'http:', host: '127.0.0.1', register: () => () => {} })
-
-// The peers a version-2 (API) credential speaks for on a registry host: there the
-// provider hands back the Peer object, so the test owns the map the host's own
-// `host-authentication-token` owns. On the older host the service holds its own
-// map and only an id crosses the boundary, so this stays empty.
-const apiPeers = new Map()
-
-if (usesCredentialRegistry) {
-  const authentication = new cm.ConnectionAuthentication(realCtx)
-  // Mirrors the host's own provider (`dsh-host-authentication-token`): a
-  // version-1 browser session speaks for the shared owner Peer, a version-2
-  // credential for the Peer minted with it. The credentials are minted below
-  // with the host's own algorithm, so what this admits is what the host admits.
-  authentication.register({
-    authenticate(request) {
-      const secure = realCtx.get('webServer')?.protocol === 'https:'
-      if (hostAuth.isAuthenticated(request, secure)) return holder.conn.browserPeer
-      const id = hostAuth.authenticateApi(request, secure)
-      return id === undefined ? undefined : apiPeers.get(id)
-    },
-  })
-}
-
-const hostConnection = usesCredentialRegistry
-  ? new cm.HostConnectionService(realCtx, [])
-  : new cm.HostConnectionService(realCtx, [], hostAuth)
-if (!usesCredentialRegistry) hostConnection.browserAuth = hostAuth
-holder.conn = hostConnection
-
-// Mint the Peer a version-2 credential speaks for, through whichever peer
-// factory the installed service publishes: 0.2.2 registers the Peer inside the
-// service (`admit` resolves the cookie's id there), 0.2.3 returns whatever the
-// provider hands back, so the test keeps that map itself.
-function mintOperatorPeer() {
-  const connection = holder.conn
-  if (typeof connection.publishPeer === 'function') return connection.publishPeer('none')
-  const peer = connection.createPeer({ principal: { kind: 'owner' } })
-  apiPeers.set(peer.id, peer)
-  return peer.id
-}
+// and `createSharedFetchHandler` are the host's own code. `createHostConnection`
+// drives whichever generation is installed (see test/host-connection.mjs) and
+// translates this harness' credential owner into Peers for the generation that
+// verifies through `connection.authentication`.
+const mountedHost = createHostConnection({
+  cordis,
+  connection: cm,
+  auth: hostAuth,
+  webServer: { protocol: 'http:', host: '127.0.0.1', register: () => () => {} },
+})
+const hostConnection = mountedHost.connection
+const mintOperatorPeer = mountedHost.mintOperatorPeer
 
 // Which host generation this run drove, recorded so the evidence names it.
 record('host-shape', {
-  driver: usesCredentialRegistry ? 'connection.authentication' : 'browserAuth argument',
-  registryClass: typeof cm.ConnectionAuthentication === 'function',
-  constructorArity: cm.HostConnectionService.length,
+  driver: mountedHost.shape.driver,
+  registryClass: mountedHost.shape.registryClass,
+  constructorArity: mountedHost.shape.constructorArity,
   host: host.root,
   resolvedVia: host.reason,
 })

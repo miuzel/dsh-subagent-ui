@@ -44,98 +44,25 @@
 // (`projectionCacheDomainSpec`, `workspaceDomainSpec`), so the record shapes are
 // the shipped ones. Everything lives in a temporary DSH_HOME.
 //
-// Host packages are resolved like `auth.test.mjs`; without a dsh installation
-// the harness prints one SKIP line and exits 0.
+// Host packages are resolved — and the host's `HostConnectionService` is built in
+// whichever generation shape is installed — by the shared
+// `test/host-connection.mjs`; without a dsh installation the harness prints one
+// SKIP line and exits 0.
 import assert from 'node:assert'
 import http from 'node:http'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
-import { createRequire } from 'node:module'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
+import { CONNECTION_SPECIFIER, createHostConnection, resolveHostPackages } from './host-connection.mjs'
 
 const SPECIFIERS = {
-  cordis: '@deepseek-ai/cordis',
-  connection: '@deepseek-ai/dsh-client-connection',
   storage: '@deepseek-ai/dsh-storage',
   storageDomain: '@deepseek-ai/dsh-storage-domain',
   storageJson: '@deepseek-ai/dsh-storage-json',
   projcache: '@deepseek-ai/dsh-session-projection-cache',
   workspace: '@deepseek-ai/dsh-workspace',
-}
-
-// ---------------------------------------------------------------- host lookup
-const candidates = []
-const seenRoots = new Set()
-const addCandidate = (reason, root) => {
-  if (!root || seenRoots.has(root)) return
-  seenRoots.add(root)
-  candidates.push({ reason, root })
-}
-const DSH_PACKAGE_SEGMENT = 'node_modules/@deepseek-ai/dsh'
-const realpathOrSelf = (p) => { try { return realpathSync(p) } catch { return p } }
-function tryResolve(root, specifier) {
-  try { return pathToFileURL(createRequire(join(root, 'noop.js')).resolve(specifier)).href } catch { return undefined }
-}
-function resolveAll(root) {
-  const found = {}
-  for (const [key, specifier] of Object.entries(SPECIFIERS)) {
-    const url = tryResolve(root, specifier)
-    if (!url) return undefined
-    found[key] = url
-  }
-  return found
-}
-function findOnPath(name) {
-  for (const dir of (process.env.PATH || '').split(':')) {
-    if (!dir) continue
-    const full = join(dir, name)
-    try { if (statSync(full).isFile() || statSync(realpathOrSelf(full)).isFile()) return full } catch { continue }
-  }
-  return undefined
-}
-function findDshViaShell() {
-  try { return execFileSync('which', ['dsh'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').map((l) => l.trim()).find(Boolean) } catch { return undefined }
-}
-function collectCandidates() {
-  if (process.env.DSH_HOST_PKGS) addCandidate('DSH_HOST_PKGS', process.env.DSH_HOST_PKGS)
-  addCandidate('repository', process.cwd())
-  const bin = findOnPath('dsh') || findDshViaShell()
-  if (bin) {
-    for (const target of [bin, realpathOrSelf(bin)]) {
-      const at = target.lastIndexOf(DSH_PACKAGE_SEGMENT)
-      if (at !== -1) {
-        const pkg = target.slice(0, at + DSH_PACKAGE_SEGMENT.length)
-        addCandidate('dsh CLI', join(pkg, 'node_modules'))
-        addCandidate('dsh CLI', pkg)
-      }
-      addCandidate('dsh CLI prefix', dirname(target))
-      addCandidate('dsh CLI prefix', join(dirname(target), '..'))
-    }
-  }
-  const prefix = dirname(dirname(realpathOrSelf(process.execPath)))
-  addCandidate('node prefix', prefix)
-  addCandidate('node prefix', join(prefix, 'lib', 'node_modules'))
-  if (process.env.NPM_CONFIG_PREFIX) addCandidate('npm prefix', join(process.env.NPM_CONFIG_PREFIX, 'lib', 'node_modules'))
-  const fnm = process.env.FNM_DIR || (process.env.HOME && join(process.env.HOME, '.local', 'share', 'fnm'))
-  if (fnm) {
-    let versions = []
-    try { versions = readdirSync(join(fnm, 'node-versions')) } catch { versions = [] }
-    for (const v of versions) addCandidate('fnm', join(fnm, 'node-versions', v, 'installation', 'lib', 'node_modules'))
-  }
-  if (process.env.HOME) addCandidate('HOME', process.env.HOME)
-}
-function hostPackages() {
-  collectCandidates()
-  const tried = []
-  for (const candidate of candidates) {
-    const found = resolveAll(candidate.root)
-    if (found) return { ...found, root: candidate.root, reason: candidate.reason }
-    tried.push(candidate.root)
-  }
-  return { tried }
 }
 
 // A closed reader (`node test/purge.test.mjs | head`) must not fail the run.
@@ -151,9 +78,9 @@ for (const level of ['log', 'info', 'warn', 'error']) {
   }
 }
 
-const host = hostPackages()
+const host = resolveHostPackages(SPECIFIERS)
 if (!host.cordis) {
-  console.log(`SKIP purge.test.mjs: no dsh host packages found (${SPECIFIERS.storageDomain} / ${SPECIFIERS.connection} did not resolve from any of ${host.tried.length} candidate roots). Set DSH_HOST_PKGS to the host's @deepseek-ai directory to run it. Tried:`)
+  console.log(`SKIP purge.test.mjs: no dsh host packages found (${SPECIFIERS.storageDomain} / ${CONNECTION_SPECIFIER} did not resolve from any of ${host.tried.length} candidate roots). Set DSH_HOST_PKGS to the host's @deepseek-ai directory to run it. Tried:`)
   for (const root of host.tried) console.log(`  - ${root}`)
   process.exit(0)
 }
@@ -259,14 +186,14 @@ function credentialOf(request) {
   if (payload.authority !== authority || payload.issuedAt > Date.now() || payload.expiresAt <= Date.now()) return undefined
   return version === `v${payload.version}` ? payload : undefined
 }
-const holder = { conn: undefined }
+const holder = { conn: undefined, mintOperatorPeer: undefined }
 const hostAuth = {
   isAuthenticated: (request) => credentialOf(request)?.version === 1,
   authenticateApi: (request) => { const payload = credentialOf(request); return payload?.version === 2 ? payload.id : undefined },
   authorizeConnect(request, response) {
     const match = /[?&]token=([^&]*)/.exec(request.url)
     if (!match || match[1] !== LAUNCH_TOKEN) { response.writeHead(401, {}); response.end(); return }
-    const id = holder.conn.publishPeer('none')
+    const id = holder.mintOperatorPeer()
     const authority = new URL(`http://${request.headers.host}`).host
     const now = Date.now()
     response.writeHead(302, { 'set-cookie': `${cookieName(authority)}=${encodeCookie({ version: 2, authority, issuedAt: now, expiresAt: now + 86400000, id }, HOST_SECRET)}; Path=/` })
@@ -313,10 +240,10 @@ async function mountPlugin(dirnameOfRun, options = {}) {
   // The host's storage hub registers ITSELF as `storage` on construction.
   new Storage(root)
   const ws = { protocol: 'http:', host: '127.0.0.1', exact: new Map(), register(route) { this.exact.set(route.path, route); return () => this.exact.delete(route.path) } }
-  root.provide('webServer', ws)
-  const connection = new cm.HostConnectionService(root, [], hostAuth)
-  connection.browserAuth = hostAuth
+  const mountedHost = createHostConnection({ cordis, connection: cm, auth: hostAuth, context: root, webServer: ws })
+  const connection = mountedHost.connection
   holder.conn = connection
+  holder.mintOperatorPeer = mountedHost.mintOperatorPeer
   const storage = await makeStorage(root, join(dirnameOfRun, 'backend'))
   const serverCtx = root
   const url = new URL('../lib/index.js', import.meta.url)

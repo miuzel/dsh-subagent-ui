@@ -55,89 +55,23 @@
 //      `present` and the control answers `absent`. Removing/undoing the fix in
 //      that one function must make B/C fail, and it does.
 //
-// Host packages are resolved like `auth.test.mjs`; without a dsh installation the
-// harness prints one SKIP line and exits 0. Everything is written under a
-// temporary DSH_HOME — the real `~/.dsh` is only ever READ, and only by the
-// optional real-data section at the bottom (opt-in, see REAL_HOME_OPT_IN).
+// Host packages are resolved — and the host's `HostConnectionService` is built in
+// whichever generation shape is installed — by the shared
+// `test/host-connection.mjs`; without a dsh installation the harness prints one
+// SKIP line and exits 0. Everything is written under a temporary DSH_HOME — the
+// real `~/.dsh` is only ever READ, and only by the optional real-data section at
+// the bottom (opt-in, see REAL_HOME_OPT_IN).
 import assert from 'node:assert'
 import http from 'node:http'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
-import { createRequire } from 'node:module'
-import { readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
+import { CONNECTION_SPECIFIER, createHostConnection, resolveHostPackages } from './host-connection.mjs'
 
 const SPECIFIERS = {
-  cordis: '@deepseek-ai/cordis',
-  connection: '@deepseek-ai/dsh-client-connection',
   persist: '@deepseek-ai/dsh-session-persistence-jsonl',
-}
-
-// ------------------------------------------------------------ host lookup
-const candidates = []
-const seenRoots = new Set()
-const addCandidate = (reason, root) => {
-  if (!root || seenRoots.has(root)) return
-  seenRoots.add(root)
-  candidates.push({ reason, root })
-}
-const DSH_PACKAGE_SEGMENT = 'node_modules/@deepseek-ai/dsh'
-const realpathOrSelf = (p) => { try { return realpathSync(p) } catch { return p } }
-function tryResolve(root, specifier) {
-  try { return pathToFileURL(createRequire(join(root, 'noop.js')).resolve(specifier)).href } catch { return undefined }
-}
-function findOnPath(name) {
-  for (const dir of (process.env.PATH || '').split(':')) {
-    if (!dir) continue
-    const full = join(dir, name)
-    try { if (statSync(full).isFile() || statSync(realpathOrSelf(full)).isFile()) return full } catch { /* not here */ }
-  }
-  return undefined
-}
-function collectCandidates() {
-  if (process.env.DSH_HOST_PKGS) addCandidate('DSH_HOST_PKGS', process.env.DSH_HOST_PKGS)
-  addCandidate('repository', process.cwd())
-  const bin = findOnPath('dsh')
-  if (bin) {
-    for (const target of [bin, realpathOrSelf(bin)]) {
-      const at = target.lastIndexOf(DSH_PACKAGE_SEGMENT)
-      if (at !== -1) {
-        const pkg = target.slice(0, at + DSH_PACKAGE_SEGMENT.length)
-        addCandidate('dsh CLI', join(pkg, 'node_modules'))
-        addCandidate('dsh CLI', pkg)
-      }
-      addCandidate('dsh CLI prefix', dirname(target))
-    }
-  }
-  const prefix = dirname(dirname(realpathOrSelf(process.execPath)))
-  addCandidate('node prefix', prefix)
-  addCandidate('node prefix', join(prefix, 'lib', 'node_modules'))
-  if (process.env.NPM_CONFIG_PREFIX) addCandidate('npm prefix', join(process.env.NPM_CONFIG_PREFIX, 'lib', 'node_modules'))
-  const fnm = process.env.FNM_DIR || (process.env.HOME && join(process.env.HOME, '.local', 'share', 'fnm'))
-  if (fnm) {
-    let versions = []
-    try { versions = readdirSync(join(fnm, 'node-versions')) } catch { versions = [] }
-    for (const v of versions) addCandidate('fnm', join(fnm, 'node-versions', v, 'installation', 'lib', 'node_modules'))
-  }
-  if (process.env.HOME) addCandidate('HOME', process.env.HOME)
-}
-function hostPackages() {
-  collectCandidates()
-  const tried = []
-  for (const candidate of candidates) {
-    const found = {}
-    let ok = true
-    for (const [key, specifier] of Object.entries(SPECIFIERS)) {
-      const url = tryResolve(candidate.root, specifier)
-      if (!url) { ok = false; break }
-      found[key] = url
-    }
-    if (ok) return { ...found, root: candidate.root }
-    tried.push(candidate.root)
-  }
-  return { tried }
 }
 
 process.stdout.on('error', () => {})
@@ -152,9 +86,9 @@ for (const level of ['log', 'warn', 'info']) {
   }
 }
 
-const host = hostPackages()
+const host = resolveHostPackages(SPECIFIERS)
 if (!host.cordis) {
-  console.log(`SKIP session-entity.test.mjs: no dsh host packages found (${SPECIFIERS.persist} / ${SPECIFIERS.connection} did not resolve from any of ${host.tried.length} candidate roots). Set DSH_HOST_PKGS to the host's @deepseek-ai directory to run it.`)
+  console.log(`SKIP session-entity.test.mjs: no dsh host packages found (${SPECIFIERS.persist} / ${CONNECTION_SPECIFIER} did not resolve from any of ${host.tried.length} candidate roots). Set DSH_HOST_PKGS to the host's @deepseek-ai directory to run it.`)
   process.exit(0)
 }
 
@@ -440,14 +374,14 @@ function credentialOf(request) {
   if (payload.authority !== authority || payload.issuedAt > Date.now() || payload.expiresAt <= Date.now()) return undefined
   return version === `v${payload.version}` ? payload : undefined
 }
-const holder = { conn: undefined }
+const holder = { conn: undefined, mintOperatorPeer: undefined }
 const hostAuth = {
   isAuthenticated: (request) => credentialOf(request)?.version === 1,
   authenticateApi: (request) => { const payload = credentialOf(request); return payload?.version === 2 ? payload.id : undefined },
   authorizeConnect(request, response) {
     const match = /[?&]token=([^&]*)/.exec(request.url)
     if (!match || match[1] !== LAUNCH_TOKEN) { response.writeHead(401, {}); response.end(); return }
-    const id = holder.conn.publishPeer('none')
+    const id = holder.mintOperatorPeer()
     const authority = new URL(`http://${request.headers.host}`).host
     const now = Date.now()
     response.writeHead(302, { 'set-cookie': `${cookieName(authority)}=${encodeCookie({ version: 2, authority, issuedAt: now, expiresAt: now + 86400000, id }, HOST_SECRET)}; Path=/` })
@@ -462,9 +396,10 @@ function mintCookie(port) {
 }
 async function mountPlugin() {
   const root = new cordis.Context()
-  const connection = new cm.HostConnectionService(root, [], hostAuth)
-  connection.browserAuth = hostAuth
+  const mountedHost = createHostConnection({ cordis, connection: cm, auth: hostAuth, context: root })
+  const connection = mountedHost.connection
   holder.conn = connection
+  holder.mintOperatorPeer = mountedHost.mintOperatorPeer
   const url = new URL('../lib/index.js', import.meta.url)
   url.search = '?entity=' + Date.now()
   const mounted = await import(url.href)
