@@ -35,7 +35,9 @@ const put = (cwd, file, text) => {
   mkdirSync(join(cwd, dirname(file)), { recursive: true })
   writeFileSync(join(cwd, file), text)
 }
-const git = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8' })
+// `-c commit.gpgsign=false` keeps the fixture from failing on a machine that
+// signs commits globally; it never touches the user's own configuration.
+const git = (cwd, ...args) => spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' })
 const gate = (cwd, file) => spawnSync(process.execPath, [file], { cwd, encoding: 'utf8' })
 const manifest = version => JSON.stringify({ name: 'freshness-gate-fixture', version }, null, 2) + '\n'
 // The fixture bundle stands in for `pnpm run build`'s output: it changes exactly

@@ -274,9 +274,9 @@ assert.strictEqual((headKids[1].props || {}).style.flex, 1, 'the title block kee
 assert.strictEqual((headKids[1].props || {}).style.minWidth, 0, 'the title block can still shrink on a narrow panel')
 const versionBadge = headKids[2]
 assert.strictEqual((versionBadge.props || {}).className, 'dsh-sam-version', 'the badge is the last header child, i.e. right of the title row')
-assert.strictEqual(versionBadge.props.children, 'v' + PACKAGE_VERSION, 'the badge text is the injected constant, not a hard-coded version')
-assert.strictEqual(versionBadge.props.title, 'v' + PACKAGE_VERSION, 'the tooltip carries the same version')
-assert.strictEqual(versionBadge.props['aria-label'], 'v' + PACKAGE_VERSION, 'the accessible name carries the same version')
+assert.strictEqual(versionBadge.props.children, 'ver: ' + PACKAGE_VERSION, 'the badge text is the injected constant, not a hard-coded version')
+assert.strictEqual(versionBadge.props.title, 'ver: ' + PACKAGE_VERSION, 'the tooltip carries the same version')
+assert.strictEqual(versionBadge.props['aria-label'], 'ver: ' + PACKAGE_VERSION, 'the accessible name carries the same version')
 assert.strictEqual(view.nodes.filter(n => (n.props || {}).className === 'dsh-sam-version').length, 1, 'exactly one version badge')
 results.version = 'v' + PACKAGE_VERSION
 
