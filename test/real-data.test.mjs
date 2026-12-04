@@ -107,7 +107,7 @@ process.on('exit', () => {
 // `HostConnectionService` in whichever generation shape is installed - so this
 // opt-in replay never hard-codes one host generation.
 const host = resolveHostPackages({ persist: '@deepseek-ai/dsh-session-persistence-jsonl' })
-if (!host) {
+if (!host.cordis) {
   console.log('SKIP real-data.test.mjs: no dsh host packages resolved; cannot mount the host persistence service.')
   process.exit(0)
 }
