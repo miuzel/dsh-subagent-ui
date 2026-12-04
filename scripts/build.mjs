@@ -35,11 +35,21 @@ const MODULES = [
   'apply',        // apply
 ]
 
+// The plugin version is inlined at build time: package.json is the only
+// source of truth, so a release bump follows after one rebuild and no source
+// file carries a version literal. Values reach the factory scope only — the
+// runtime bundle never reads the manifest, uses fs, or calls require() for it.
+const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+if (typeof manifest.version !== 'string' || manifest.version === '') {
+  throw new Error('package.json has no version string to inline')
+}
+
 const HEADER = `window.__ModuleLoader__.load({
   id: 'dsh-subagent-workspace-ui',
   factory: (require) => {
     const React = require('react')
     const { jsx, jsxs } = require('react/jsx-runtime')
+    const PLUGIN_VERSION = ${JSON.stringify(manifest.version)}
 `
 
 const FOOTER = `    return {inject:['sessions','slots','locale'],apply}
