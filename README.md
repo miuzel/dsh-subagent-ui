@@ -7,7 +7,7 @@
 
 A Web client plugin that adds a **子代理管理** button to the conversation-header action row. It opens a searchable panel for the subagents currently discovered by the DSH client runtime.
 
-Current release: **v1.14.0** — full history in [`CHANGELOG.md`](https://github.com/miuzel/dsh-subagent-ui/blob/HEAD/CHANGELOG.md) (English) and [`CHANGELOG.zh.md`](https://github.com/miuzel/dsh-subagent-ui/blob/HEAD/CHANGELOG.zh.md) (中文).
+Current release: **v1.15.0** — full history in [`CHANGELOG.md`](https://github.com/miuzel/dsh-subagent-ui/blob/HEAD/CHANGELOG.md) (English) and [`CHANGELOG.zh.md`](https://github.com/miuzel/dsh-subagent-ui/blob/HEAD/CHANGELOG.zh.md) (中文).
 
 ## Install in the Web profile
 
@@ -74,6 +74,18 @@ Working on a checkout instead of the npm release? See [Local checkout (contribut
 - Archive state is local and never deletes a DSH session. Single-row archive actions and a batch mode support shift-selection, select-all, time-based selection (up to 1,000 rows), batch archive, restore, and archive-all.
 - Batch mode changes cards into selection targets and hides individual archive/restore actions. The highlighted 完成 button exits batch mode.
 - Load catalogs in pages of 40 with an independent wheel-scroll container; batch time selection expands loading up to 1,000 children.
+
+### Range aggregate statistics
+
+A **📊 Stats** button in the panel header opens a card that aggregates every subagent in the **current range**; click it again to collapse:
+
+- **Tokens**: billed input (uncached + cache read + cache write), output and total; the cache-hit share uses billed input as its denominator, exactly like the per-row figures
+- **Time**: model (reasoning) wall time, tool wall time, decode time, plus the mean first-token latency
+- **Throughput**: the average tps is **weighted** (`Σ output tokens ÷ Σ decode seconds`), never the arithmetic mean of the rows
+- **Success rate**: only children whose terminal state is known enter the denominator; running rows never do, and the card shows the denominator plus the number of unknowns
+- **Coverage**: the usage and stats projections are pushed per touched session, so a child that was never opened is missing those fragments — the card shows "N/M rows with data", averages only over sampled rows, renders "unavailable" for the rest and never fills a zero or a `NaN`
+- The range is the **filtered, pre-pagination** row set: paging never moves a number, switching scope/search/category recomputes immediately, and batch selection does not narrow it
+- The card is a collapsible block inside the panel (no second overlay); below 560px it switches to a compact two-column grid that still fits all eight key metrics
 
 ### Live activity and streaming output
 
@@ -172,7 +184,9 @@ The display rules are identical on all three surfaces and differ only in density
 
 ## Compatibility
 
-v1.8.0 and later support dsh **0.1.5-rc.3**, **0.1.6-alpha.2**, **0.1.7-rc.1**, **0.1.7-rc.2**, **0.2.0-rc.1**, **0.2.2-rc.1**, **0.2.2-rc.5** and **0.2.3-alpha.3**, and stay backward compatible with all DeepSeek Harness versions. Those hosts span two API tiers — 0.1.5-rc.3 and 0.1.6-alpha.2 still publish `subagentsByParent`, `refreshSubagents` and `setSubagentCatalogOpen`, while 0.1.7-rc.1 **removed** `sessions.setSubagentCatalogOpen`, **renamed** `refreshSubagents(parentSessionId)` to `refreshProjections(sessionId)`, and **replaced** `SessionListState.subagentsByParent` with the parent session's own `subagentCatalog` projection. Every call site probes for the capability it needs, so both generations work and no version number is ever compared.
+v1.8.0 and later support dsh **0.1.5-rc.3**, **0.1.6-alpha.2**, **0.1.7-rc.1**, **0.1.7-rc.2**, **0.2.0-rc.1**, **0.2.2-rc.1**, **0.2.2-rc.5**, **0.2.3-alpha.3** and **0.3.0-rc.2**, and stay backward compatible with all DeepSeek Harness versions. Those hosts span two API tiers — 0.1.5-rc.3 and 0.1.6-alpha.2 still publish `subagentsByParent`, `refreshSubagents` and `setSubagentCatalogOpen`, while 0.1.7-rc.1 **removed** `sessions.setSubagentCatalogOpen`, **renamed** `refreshSubagents(parentSessionId)` to `refreshProjections(sessionId)`, and **replaced** `SessionListState.subagentsByParent` with the parent session's own `subagentCatalog` projection. Every call site probes for the capability it needs, so both generations work and no version number is ever compared.
+
+**0.3.0-rc.2** is the first **cross-minor** check (every earlier one stayed inside one minor, and semver lets a minor carry breaking changes, so "zero adaptation again" cannot be assumed). Package-by-package against **0.2.3-alpha.3** (sources + build output + front-end dist) finds **no runtime adaptation needed**: the sessions `retain`/`binding`/`subagentAddress` contract, the five projections, both header slot declarations and their election semantics, the Session panel section slot, sidebarRight `openResource`/`candidates`, the `--dsw-*` tokens, the `AppFrame` drawer `transform`, the chat DOM anchors, the module-loader shell and the host auth surface are unchanged (mostly byte-identical). The real rc.2 changes sit outside the surfaces this plugin calls, or are additive: React moved from the shell seed to the `dsh-client-ui-react` row (an `immediately` row whose `provides` answers `require('react')`), the Session panel gained an activity API while keeping the old section slot, sidebarRight gained fullscreen controls, the open drawer's `transform` became `none` instead of `translateX(0)` (which only helps the top-layer surfaces), and `subagentTiming` gained an optional `lastTurnEndedAt`. Live verification on both hosts with the same session data: on **0.3.0-rc.2** the plugin works with **zero changes** — chip, panel, workspace autocomplete, prompt preview and its switch, `◫` sidebar, hide/delete, live output and the version badge all behave; below 768px (720×900 and 600×800) the backdrop still covers the viewport from the top layer (`(0,0)`, `:popover-open`, zero margin/border). The **0.2.3-alpha.3** side shows the same behaviour and the same measurements. Evidence: `proof/g-041/` in the repository.
 
 **0.2.0-rc.1** was checked the same way — package by package against **0.1.7-rc.1** (23 host packages plus the CLI, app boot and the web frontend), not against its release notes — and it needs **no adaptation** either: no host face this plugin reads changed structurally. The two slot declarations it registers, the module-loader shell and its seeded `require` keys, the `subagentCatalog` / `subagent` / `subagentTiming` projections (including the generational `lastTurnCompleted` field), `subagentAddress` / `openResource` / `candidates`, the `dsh plugin --profile web add` flow and all 21 `--dsw-*` tokens this plugin uses are unchanged or purely additive; the only contract addition is an optional `fork(onCreated)` the plugin never calls, and the stock web graph dropping its `ui-schedule` row does not touch this plugin or its slot shadow. Two differences are visible but not breaking: one dark-theme token the panel and the floating card use for their glass surface changed value, and the sidebar services appear **even later** than on 0.1.7-rc.1 (see “Open in the sidebar” below).
 

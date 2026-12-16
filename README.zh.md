@@ -7,7 +7,7 @@
 
 面向 DeepSeek Harness Web 的子代理管理插件。插件在会话标题栏提供一个紧凑的 `🧩 子代理 active/total` 入口，用于搜索、筛选、分组、排序、查看和批量归档当前运行时已发现的子代理。
 
-当前发布版本：**v1.14.0** —— 完整历史见 [`CHANGELOG.zh.md`](https://github.com/miuzel/dsh-subagent-ui/blob/HEAD/CHANGELOG.zh.md)（中文，回溯至 v1.0.1）与 [`CHANGELOG.md`](https://github.com/miuzel/dsh-subagent-ui/blob/HEAD/CHANGELOG.md)（English）。
+当前发布版本：**v1.15.0** —— 完整历史见 [`CHANGELOG.zh.md`](https://github.com/miuzel/dsh-subagent-ui/blob/HEAD/CHANGELOG.zh.md)（中文，回溯至 v1.0.1）与 [`CHANGELOG.md`](https://github.com/miuzel/dsh-subagent-ui/blob/HEAD/CHANGELOG.md)（English）。
 
 ## 安装
 
@@ -161,6 +161,18 @@ http://127.0.0.1:3080
 
 单项卡片在非批量模式下也提供 **🗑 删除** 按钮，点击确认后彻底销毁。所有删除操作完全由人类用户在 UI 侧主动操作，子代理不会也不需要耗费时间去感知或调用工具。
 
+### 范围聚合统计
+
+面板头部有一个 **📊 统计** 按钮，点开后按**当前范围**汇总所有子代理，再点收起：
+
+- **Token**：计费输入（未缓存 + 缓存读 + 缓存写）、输出、合计；缓存命中率以**计费输入**为分母（与行内用量同一口径）
+- **时间**：推理时间（模型墙钟）、工具时间、解码时间，另加首 token 平均延迟
+- **吞吐**：平均 tps 按 **Σ 输出 token ÷ Σ 解码时间** 加权，不是各行 tps 的算术平均
+- **成功率**：只统计**终态已确定**的子代理，运行中的永不进分母；卡片同时显示分母与「状态不可得」数量
+- **覆盖率**：用量与时间投影按被触碰的会话推送，没打开过的子代理缺这些片段——卡片显示「N/M 行有数据」，平均值只基于有数据的行，缺失项显示「不可得」，**不补 0、不出现 NaN**
+- 统计范围是「过滤后、分页前」的行集合：翻页不改变数字，切换范围/搜索/分类即刻重算；批量勾选不影响统计
+- 卡片是面板内的可折叠区块（不叠第二个浮层）；`<560px` 用紧凑双列，八项关键指标仍能一屏看完
+
 ### 实时活动与流式输出
 
 当 DSH 会话 API 提供绑定会话与实时事件时，卡片底部会显示实时活动：
@@ -308,7 +320,7 @@ ctx.sessions.list.getSnapshot().byId[childId].projectionValues.modelSelection
 
 ## 兼容性
 
-v1.8.0 及以后版本支持 dsh **0.1.5-rc.3**、**0.1.6-alpha.2**、**0.1.7-rc.1**、**0.1.7-rc.2**、**0.2.0-rc.1**、**0.2.2-rc.1**、**0.2.2-rc.5** 与 **0.2.3-alpha.3**，并对所有 DeepSeek Harness 版本保持向后兼容。这些宿主分属两代接口——0.1.5-rc.3 与 0.1.6-alpha.2 仍发布 `subagentsByParent`、`refreshSubagents` 与 `setSubagentCatalogOpen`，而 0.1.7-rc.1 删除了 `sessions.setSubagentCatalogOpen`、把 `refreshSubagents(parentSessionId)` 改名为 `refreshProjections(sessionId)`、并把 `SessionListState.subagentsByParent` 换成父会话自身的 `subagentCatalog` 投影。插件对每一项都做能力探测，因此两代宿主各自走可用路径，**从不比较版本号**。
+v1.8.0 及以后版本支持 dsh **0.1.5-rc.3**、**0.1.6-alpha.2**、**0.1.7-rc.1**、**0.1.7-rc.2**、**0.2.0-rc.1**、**0.2.2-rc.1**、**0.2.2-rc.5**、**0.2.3-alpha.3** 与 **0.3.0-rc.2**，并对所有 DeepSeek Harness 版本保持向后兼容。这些宿主分属两代接口——0.1.5-rc.3 与 0.1.6-alpha.2 仍发布 `subagentsByParent`、`refreshSubagents` 与 `setSubagentCatalogOpen`，而 0.1.7-rc.1 删除了 `sessions.setSubagentCatalogOpen`、把 `refreshSubagents(parentSessionId)` 改名为 `refreshProjections(sessionId)`、并把 `SessionListState.subagentsByParent` 换成父会话自身的 `subagentCatalog` 投影。插件对每一项都做能力探测，因此两代宿主各自走可用路径，**从不比较版本号**。
 
 **0.2.0-rc.1** 用同一套方法核对——以 **0.1.7-rc.1** 为基线逐包比对（23 个宿主包，外加 CLI、app-boot 与 web 前端），**不把 release note 当接口变更清单**——结论同样是**无需适配**：本插件读取的宿主面没有任何结构性变化。它注册的两个 slot 声明、模块加载壳及其种子 `require` 键、`subagentCatalog` / `subagent` / `subagentTiming` 三个投影（含世代性字段 `lastTurnCompleted`）、`subagentAddress` / `openResource` / `candidates`、`dsh plugin --profile web add` 流程，以及本插件用到的全部 21 个 `--dsw-*` token，都未变或仅纯增量；契约上唯一的新增是可选参数 `fork(onCreated)`（本插件不调用），而宿主 web graph 移除 `ui-schedule` 行既不触及本插件，也不影响它的 slot 屏蔽。两处差异可见但不构成破坏：面板与浮窗玻璃材质用到的暗色 token 改了取值；右侧栏服务的注册时刻比 0.1.7-rc.1 **更晚**（见下文「在右侧边栏打开子代理」）。
 
@@ -317,6 +329,8 @@ v1.8.0 及以后版本支持 dsh **0.1.5-rc.3**、**0.1.6-alpha.2**、**0.1.7-rc
 **0.2.2-rc.1** 起宿主在抽屉模式下给会话列加了静态 `transform`，任何非 `none` 的 transform 都会让该列成为 `position:fixed` 后代的包含块——1.12.0 因此把面板遮罩与活跃浮窗改走 **top layer**（manual popover、能力探测、`:popover-open` 规则重置 UA 几何），并在 **0.2.2-rc.5** 上复验：两个浮层照常可见、几何与测量一致。
 
 **0.2.3-alpha.3** 以 **0.2.2-rc.5** 为基线逐包比对（40 个 `@deepseek-ai/*` tarball，源码树 + 构建产物 + 前端 dist 三重），alpha.2 → alpha.3 另做一次逐包差异，只有平台种子 11→8、新增 `uiResponsive` 服务与 `SessionOrigin` 的 `side` 三项加性变化，结论仍是**无需运行时适配**：sessions/`retain`、`subagentCatalog` / `subagent` / `subagentTiming` / `sessionStats`、sidebarRight、两条 header slot 契约、237 个 `--dsw-*` token、`AppFrame.module.css`（含抽屉的 `transform`）与聊天 DOM 锚点均未变。两处需要知道的变化：① 官方子代理入口从 `conversation.session.header.actions` **迁入新的 Session 面板**（`subagents` section，默认 docked）——本插件的 actions 遮蔽因此在 0.2.3 上成为惰性的 `null` cell（不报错、视觉同前），lineage 遮蔽继续生效；官方入口因此与插件的 header chip 并列显示，本插件不遮蔽宿主这一区域。② `HostConnectionService` 由三参变两参、凭据校验移入 `connection.authentication` 子服务——只影响插件自带的鉴权测试（现已按能力探测同时驱动两代），运行时行为不变。真机复验（隔离实例）：加载无报错，header 只剩 `🧩 子代理 x/y`，面板、工作区自动完成、提示词预览与默认开关、`◫` 侧栏全部可用，`<768px` 视口下遮罩仍以 top layer 覆盖整个视口（720×900 于 (0,0)）。
+
+**0.3.0-rc.2** 是本插件第一次**跨 minor** 核对（此前每次都在同一 minor 内，而 semver 允许 minor 带破坏性变更，所以不能默认「又一次零适配」）。以 **0.2.3-alpha.3** 为基线逐包比对（源码树 + 构建产物 + 前端 dist 三重），结论是**无需运行时适配**：sessions/`retain`/`binding`/`subagentAddress`、五个投影、两条 header slot 声明与选举语义、Session 面板 section 槽、sidebarRight 的 `openResource`/`candidates`、主题 `--dsw-*` token、`AppFrame` 的抽屉 `transform`、聊天 DOM 锚点、模块加载壳与宿主授权面全部保持（多为逐字节相同）。rc.2 的实质变化都落在插件调用面之外或为加性：React 由壳内种子改由 `dsh-client-ui-react`（`immediately` 行）提供（`require('react')` 仍由模块表回答）、Session 面板新增 activity API（旧 section 槽保留）、sidebarRight 新增全屏控制、抽屉打开态 `transform` 由 `translateX(0)` 改为 `none`（对 top layer 方案有利）、`subagentTiming` 新增可选 `lastTurnEndedAt`。真机双宿主（隔离实例、同一份会话数据）：本插件在 **0.3.0-rc.2** 上零改动可用，chip、面板、工作区自动完成、提示词预览与开关、`◫` 侧栏、隐藏/删除、实时输出、版本徽标均正常；`<768px` 两档视口（720×900、600×800）遮罩仍以 top layer 覆盖整个视口（`(0,0)`、`:popover-open`、margin/border 0）。**0.2.3-alpha.3** 侧同组行为与量值无差异。完整证据见仓库 `proof/g-041/`。
 
 **0.1.5-rc.3** 上实测无降级：全新实例 + 一个运行中子代理时，管理器在实时会话上正常打开，行显示目录标签、`类型：可继续`、具体模型 id、`◫`、暂停/隐藏/删除、渲染该子代理正在运行的 `bash` 工具的实时输出区，以及用量数字——控制台没有来自本插件的错误。
 
