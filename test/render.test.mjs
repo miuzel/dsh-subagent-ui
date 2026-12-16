@@ -2776,5 +2776,201 @@ results.promptPreviewSwitch = {
   results.g042I18n = { keys: newKeys.length, enComplete: true }
 }
 
+// 13. g-043 — THE SCOPE DROPDOWN'S `session:<id>` OPTION, AND THE <=560px
+//     STATS CARD. The scope select used to parse only `workspace:` /
+//     `currentWorkspace`, so choosing a session left `workspaceKey` undefined
+//     and reset `selectedSession` to 'all': the rows stayed the full set and the
+//     card title fell back to 「未知工作区」. The fix makes the session scope and
+//     the session dropdown ONE filter variable (`selectedSession`), so the row
+//     set, the card title and the card numbers all move together and no second
+//     predicate can cancel the first. The narrow layout is pinned at source
+//     level (the geometry itself is measured on the real host, proof/g-043/).
+{
+  storedPrefs = JSON.stringify({ filterCollapsed: false })
+  ledgerPayload = { ok: true, active: [], ended: [] }
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, active: [], ended: [] }) })
+  const trText = (key, params) => {
+    const template = zh[key] !== undefined ? zh[key] : '<' + key + '>'
+    return params ? template.replace(/\{(\w+)\}/g, (_, name) => String(params[name] === undefined ? '{' + name + '}' : params[name])) : template
+  }
+  const textOf = node => {
+    if (node === null || node === undefined || node === true || node === false) return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(textOf).join(' ')
+    return textOf((node.props || {}).children)
+  }
+  const classOf = node => typeof (node.props || {}).className === 'string' ? (node.props || {}).className : ''
+  const hasClass = (node, name) => classOf(node).split(' ').includes(name)
+  const rowsOf = view => view.nodes.filter(n => hasClass(n, 'dsh-sam-row'))
+  const cardOf = view => view.nodes.find(n => hasClass(n, 'dsh-sam-stats'))
+  const cardTextOf = view => textOf(cardOf(view))
+  const cardTitleOf = view => { const node = view.nodes.find(n => hasClass(n, 'dsh-sam-stats-title')); return textOf(node) }
+  const statsToggleOf = view => view.nodes.find(n => hasClass(n, 'dsh-sam-stats-btn'))
+  const cellsOf = view => {
+    const map = {}
+    for (const node of view.nodes) {
+      if (!hasClass(node, 'dsh-sam-stats-item')) continue
+      const kids = (node.props || {}).children || []
+      map[textOf(kids[0])] = textOf(kids[1])
+    }
+    return map
+  }
+  const optionNodesOf = select => {
+    const kids = (select && select.props ? select.props.children : null)
+    const flat = Array.isArray(kids) ? kids : (kids ? [kids] : [])
+    return flat.filter(k => k && k.props && k.props.value !== undefined)
+  }
+  const selectWithOption = (view, value) => view.nodes.find(n => n.tag === 'select' && optionNodesOf(n).some(o => o.props.value === value))
+  const comboboxOf = view => view.nodes.find(n => n.tag === 'input' && (n.props || {}).role === 'combobox')
+  const filterButtonOf = view => view.nodes.find(n => hasClass(n, 'dsh-sam-filter-btn'))
+  const searchInputOf = view => view.nodes.find(n => n.tag === 'input' && (n.props || {}).placeholder === zh['searchPlaceholder'])
+  const tabFragmentOf = button => {
+    const frag = (button.props || {}).children
+    const kids = frag && frag.props ? frag.props.children : frag
+    return Array.isArray(kids) ? kids : [kids]
+  }
+  const tabButtonOf = (view, name) => view.nodes.find(n => n.tag === 'button' && Object.prototype.hasOwnProperty.call(n.props || {}, 'aria-pressed') && textOf(tabFragmentOf(n)[0]) === name)
+  const tabCountsOf = view => {
+    const out = {}
+    for (const node of view.nodes) {
+      if (!Object.prototype.hasOwnProperty.call(node.props || {}, 'aria-pressed')) continue
+      const small = tabFragmentOf(node).find(k => k && k.props && hasClass(k, 'dsh-sam-tab-count'))
+      if (small) out[textOf(tabFragmentOf(node)[0])] = textOf(small)
+    }
+    return out
+  }
+  const usage = (uncached, output) => ({ tokenUsage: { uncachedInputTokens: uncached, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: output }, sessionStats: { turns: 1, steps: 2, llmMs: 1000, toolMs: 100, decodeMs: 1000, decodeTokens: 50 }, subagentTiming: { settledMs: 1000, lastTurnCompleted: true } })
+  const g43ParentA = { id: 'p1', origin: 'user', title: 'Parent A', cwd: '/work', updatedAt: Date.now() }
+  const g43ParentB = { id: 'p2', origin: 'user', title: 'Parent B', cwd: '/work', updatedAt: Date.now() }
+  const g43Child = (id, parentId, name, uncached, output, ageSeconds) => ({ id, parentId, origin: 'subagent', title: name, cwd: '/work', updatedAt: Date.now() - ageSeconds * 1000, running: false, projectionValues: usage(uncached, output) })
+  const g43State = (extra) => ({
+    byId: Object.assign({
+      p1: g43ParentA,
+      p2: g43ParentB,
+      'session-a-1': g43Child('session-a-1', 'p1', 'alpha child A one', 1000, 100, 5),
+      'session-a-2': g43Child('session-a-2', 'p1', 'beta child A two', 1000, 100, 4),
+      'session-b-1': g43Child('session-b-1', 'p2', 'test child B one', 5000, 700, 3),
+      'session-b-2': g43Child('session-b-2', 'p2', 'gamma child B two', 2000, 300, 2),
+      'session-b-3': g43Child('session-b-3', 'p2', 'delta child B three', 1000, 100, 1),
+    }, extra || {}),
+    current: 'p1',
+  })
+  const g43WithoutP2 = () => { const next = g43State(); delete next.byId.p2; return next }
+  const sessionBLabel = trText('session.named', { name: 'work / Parent B' })
+  cells = {}; childCells = new Map()
+  let view = await commit(g43State(), { open: true }, true)
+  assert.ok(statsToggleOf(view), 'g-043: the stats toggle renders while the panel is open')
+  statsToggleOf(view).props.onClick()
+  view = await commit(g43State(), { open: true })
+  assert.strictEqual(rowsOf(view).length, 2, 'C0-baseline: the default range is the current session (two Parent A children)')
+  assert.strictEqual(cardTitleOf(view), trText('stats.title', { scope: zh['scope.currentWorkspace'], count: 2 }), 'C0-baseline: the card title names the current workspace')
+  assert.strictEqual(cellsOf(view)[zh['stats.r.billed']], '2.0k', 'C0-baseline: Parent A bills 2000 (the comparison figure for C4)')
+  filterButtonOf(view).props.onClick()
+  view = await commit(g43State(), { open: true })
+  const scopeSelect = selectWithOption(view, 'session:p2')
+  assert.ok(scopeSelect, 'C1: the scope dropdown offers a session: option for every parent session')
+  assert.strictEqual(scopeSelect.props.value, 'currentWorkspace', 'C1: the scope select starts on the current workspace')
+  scopeSelect.props.onChange({ target: { value: 'session:p2' } })
+  view = await commit(g43State(), { open: true })
+  const scopedRows = rowsOf(view).map(textOf)
+  assert.strictEqual(scopedRows.length, 3, 'C1: session:p2 narrows the rows to that parent session (not the full set)')
+  assert.notStrictEqual(scopedRows.length, 5, 'C1 CONTROL: the broken build showed every child of both parents (five rows)')
+  assert.ok(scopedRows.every(text => text.includes('session-b-')), 'C1: every visible row belongs to Parent B')
+  assert.ok(scopedRows.some(text => text.includes('session-b-1')) && scopedRows.some(text => text.includes('session-b-3')), 'C1: the whole Parent B subset renders')
+  assert.ok(!scopedRows.some(text => text.includes('session-a-')), 'C1: no Parent A row leaks into the scoped list')
+  assert.strictEqual(cardTitleOf(view), trText('stats.title', { scope: sessionBLabel, count: 3 }), 'C2: the card title names the scoped session (workspace / title) and its row count')
+  assert.ok(!cardTextOf(view).includes(zh['unknownWorkspace']), 'C2 CONTROL: the scoped card never reads 「未知工作区」')
+  assert.strictEqual(comboboxOf(view).props.value, sessionBLabel, 'C2: the scope combobox shows the same derived session name')
+  assert.ok(String(filterButtonOf(view).props.children).includes(sessionBLabel), 'C2: the filter button label uses that one derived name too')
+  assert.strictEqual(selectWithOption(view, 'p1').props.value, 'p2', 'C3: the session dropdown follows the scope (one selectedSession, not two filters)')
+  const scopedCells = cellsOf(view)
+  assert.strictEqual(scopedCells[zh['stats.r.total']], '3', 'C4: the card counts the scoped rows')
+  assert.strictEqual(scopedCells[zh['stats.r.billed']], '8.0k', 'C4: the card tokens follow the scoped rows (Parent B = 8000)')
+  assert.notStrictEqual(scopedCells[zh['stats.r.billed']], '2.0k', 'C4 CONTROL: the Parent A total must not survive the scope switch')
+  assert.strictEqual(scopedCells[zh['stats.r.output']], '1.1k', 'C4: the output bucket follows the scope as well (1100)')
+  const filterToggle = view.nodes.find(n => hasClass(n, 'dsh-sam-filter-toggle'))
+  filterToggle.props.onClick()
+  view = await commit(g43State(), { open: true })
+  const collapsedText = textOf(view.nodes.find(n => hasClass(n, 'dsh-sam-collapsed-info')))
+  assert.ok(collapsedText.includes(sessionBLabel), 'C2: the collapsed summary shows the session name')
+  assert.ok(collapsedText.includes('Parent B'), 'C2: and the session title inside that label')
+  assert.ok(!collapsedText.includes(zh['unknownWorkspace']), 'C2 CONTROL: the collapsed summary never reads 「未知工作区」 either')
+  filterToggle.props.onClick()
+  view = await commit(g43State(), { open: true })
+  searchInputOf(view).props.onChange({ target: { value: 'test child B one' } })
+  view = await commit(g43State(), { open: true })
+  assert.strictEqual(rowsOf(view).length, 1, 'C3: a search composes with the session scope instead of cancelling it')
+  assert.strictEqual(cardTitleOf(view), trText('stats.title', { scope: sessionBLabel, count: 1 }), 'C3: the card title count follows the composed range')
+  const composedCounts = tabCountsOf(view)
+  assert.strictEqual(composedCounts[zh['tab.all']], '3', 'C3: the category counts use the same session-scoped candidate set')
+  assert.strictEqual(composedCounts[zh['tab.test']], '1', 'C3: the test category counts only the scoped match')
+  assert.strictEqual(composedCounts[zh['tab.other']], '2', 'C3: the other category counts the remaining scoped rows')
+  tabButtonOf(view, zh['tab.test']).props.onClick()
+  view = await commit(g43State(), { open: true })
+  assert.strictEqual(rowsOf(view).length, 1, 'C3: the category tab composes with the session scope')
+  tabButtonOf(view, zh['tab.all']).props.onClick()
+  view = await commit(g43State(), { open: true })
+  searchInputOf(view).props.onChange({ target: { value: '' } })
+  view = await commit(g43State(), { open: true })
+  assert.strictEqual(rowsOf(view).length, 3, 'C3: clearing the search restores the scoped rows')
+  selectWithOption(view, 'session:p2').props.onChange({ target: { value: 'all' } })
+  view = await commit(g43State(), { open: true })
+  assert.strictEqual(rowsOf(view).length, 5, 'C3: leaving the session scope drops the narrowing (no stale session filter)')
+  assert.strictEqual(cardTitleOf(view), trText('stats.title', { scope: zh['scope.allWorkspaces'], count: 5 }), 'C3: the title follows the new range')
+  assert.strictEqual(cellsOf(view)[zh['stats.r.billed']], '10.0k', 'C3: all five rows aggregate (2000 + 8000)')
+  selectWithOption(view, 'session:p2').props.onChange({ target: { value: 'session:p2' } })
+  view = await commit(g43State(), { open: true })
+  const sessionDropdown = selectWithOption(view, 'p2')
+  assert.strictEqual(sessionDropdown.props.value, 'p2', 'C3: the session dropdown reflects the session scope')
+  sessionDropdown.props.onChange({ target: { value: 'all' } })
+  view = await commit(g43State(), { open: true })
+  assert.strictEqual(rowsOf(view).length, 5, 'C3: the dropdown itself can clear the scope — widening instead of double-filtering to empty')
+  assert.strictEqual(selectWithOption(view, 'p2').props.value, 'all', 'C3: the dropdown and the rows agree after the clear')
+  selectWithOption(view, 'session:p2').props.onChange({ target: { value: 'session:p2' } })
+  view = await commit(g43State(), { open: true })
+  // The scoped session disappears (deleted on the host / evicted from byId).
+  view = await commit(g43WithoutP2(), { open: true })
+  const shortLabel = trText('session.named', { name: 'p2' })
+  assert.strictEqual(cardTitleOf(view), trText('stats.title', { scope: shortLabel, count: 3 }), 'C2: a vanished session degrades to its short id in the card title')
+  assert.ok(!cardTextOf(view).includes(zh['unknownWorkspace']), 'C2 CONTROL: the degraded title is not 「未知工作区」')
+  const degradedScope = selectWithOption(view, 'session:p2')
+  assert.ok(degradedScope, 'C2: the scope select keeps a selected option for the vanished session')
+  assert.strictEqual(degradedScope.props.value, 'session:p2', 'C2: so the control still shows the active scope, not a silent fallback')
+  const degradedOption = optionNodesOf(degradedScope).find(o => o.props.value === 'session:p2')
+  assert.strictEqual(textOf(degradedOption), shortLabel, 'C2: the kept option carries the short-id label')
+  assert.strictEqual(selectWithOption(view, 'p2').props.value, 'p2', 'C2: the session dropdown keeps the vanished session selected instead of flipping to 全部会话')
+  assert.strictEqual(rowsOf(view).length, 3, 'C2: the surviving children still render (nothing threw)')
+  results.g043Scope = { rows: '2 -> 3 (Parent B) -> 5 (all)', title: sessionBLabel, billed: '2.0k -> 8.0k', degraded: 'session · p2' }
+  // C5 — total > 0 withData === 0: the note, and no placeholder arithmetic.
+  cells = {}; childCells = new Map()
+  const g43Bare = (id, name) => ({ id, parentId: 'p1', origin: 'subagent', title: name, cwd: '/work', updatedAt: Date.now(), running: false })
+  const g43NoDataState = () => ({ byId: { p1: g43ParentA, p2: g43ParentB, 'session-nd-1': g43Bare('session-nd-1', 'no usage one'), 'session-nd-2': g43Bare('session-nd-2', 'no usage two') }, current: 'p1' })
+  view = await commit(g43NoDataState(), { open: true }, true)
+  statsToggleOf(view).props.onClick()
+  view = await commit(g43NoDataState(), { open: true })
+  const noDataText = cardTextOf(view)
+  assert.ok(noDataText.includes(zh['stats.noData']), 'C5: total>0 withData=0 renders the noData note')
+  assert.ok(noDataText.includes(trText('stats.coverage', { withData: 0, total: 2 })), 'C5: the coverage line reads 0/2, never 0/0')
+  assert.ok(!/NaN|0%|100%|0\/0/.test(noDataText), 'C5 CONTROL: no NaN / 0% / 100% / 0/0 anywhere in the measured-empty card')
+  assert.strictEqual(cellsOf(view)[zh['stats.r.total']], '2', 'C5: the scale still counts every row')
+  assert.strictEqual(cellsOf(view)[zh['stats.r.success']], zh['stats.unavailable'], 'C5: no terminal verdict reads 不可得, not 0%')
+  assert.strictEqual(cellsOf(view)[zh['stats.r.billed']], undefined, 'C5: no measured bucket means no token cell at all')
+  results.g043NoData = { note: true, coverage: '0/2', forbidden: 'NaN/0%/100%/0/0 absent' }
+  // C6 — the narrow layout is a source-level guard; the real geometry is
+  // measured on the host (proof/g-043/live-verification.md).
+  const narrowAt = libSrc.indexOf('@media(max-width:560px){.dsh-sam-stats{')
+  assert.ok(narrowAt > 0, 'C6: the <=560px stats rules exist')
+  const narrowCss = libSrc.slice(narrowAt, libSrc.indexOf('}}', narrowAt) + 2)
+  assert.ok(narrowCss.includes('.dsh-sam-stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))'), 'C6: the narrow card keeps two compact columns instead of one tall column')
+  assert.ok(narrowCss.includes('.dsh-sam-stats-item{font-size:10px;line-height:14px'), 'C6: the narrow card compresses the metric line box')
+  assert.ok(narrowCss.includes('.dsh-sam-stats{gap:5px;padding:7px 9px'), 'C6: the narrow card compresses its padding and gap')
+  assert.ok(narrowCss.includes('.dsh-sam-stats-value{white-space:normal'), 'C6: a long success value wraps inside its column instead of being clipped')
+  assert.ok(!narrowCss.includes('grid-template-columns:minmax(0,1fr)'), 'C6 CONTROL: the single-column fallback that pushed tps/success below the fold is gone')
+  assert.ok(libSrc.includes('.dsh-sam-stats-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px}'), 'C6 CONTROL: the desktop grid rule is byte-identical (1280 unchanged)')
+  assert.ok(libSrc.includes('.dsh-sam-stats-item{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:11px;line-height:16px}'), 'C6 CONTROL: the desktop metric line box is untouched (11px/16px)')
+  assert.ok(libSrc.includes('.dsh-sam-stats{order:0;display:flex;flex-direction:column;gap:8px;box-sizing:border-box;max-height:min(42vh,300px);overflow:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-layer-2);padding:10px 12px}'), 'C6 CONTROL: the desktop card rule is untouched')
+  results.g043Narrow = { columns: '2 (compact)', font: '10px/14px', desktopUnchanged: true }
+}
+
 console.log(JSON.stringify(results, null, 1))
 process.exit(0)

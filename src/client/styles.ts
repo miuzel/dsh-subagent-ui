@@ -98,5 +98,5 @@ body[data-ds-dark-theme] .dsh-sam-row-hidden{background:rgba(255,255,255,0.03)!i
 .dsh-sam-stats-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary)}
 .dsh-sam-stats-value{flex:none;margin-left:auto;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary)}
 .dsh-sam-stats-empty,.dsh-sam-stats-note{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
-@media(max-width:560px){.dsh-sam-stats-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:560px){.dsh-sam-stats{gap:5px;padding:7px 9px}.dsh-sam-stats-head{gap:6px}.dsh-sam-stats-title{font-size:11px;line-height:15px}.dsh-sam-stats-cover{font-size:10px;line-height:14px}.dsh-sam-stats-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 10px}.dsh-sam-stats-item{font-size:10px;line-height:14px;gap:6px}.dsh-sam-stats-value{white-space:normal;overflow-wrap:anywhere;text-align:right}.dsh-sam-stats-empty,.dsh-sam-stats-note{font-size:10px;line-height:14px}}
 `
