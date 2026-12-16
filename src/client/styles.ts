@@ -87,4 +87,16 @@ body[data-ds-dark-theme] .dsh-sam-row-hidden{background:rgba(255,255,255,0.03)!i
 .dsh-sam-scope-warn{color:var(--dsw-alias-state-warning-primary,#d6a646)}
 .dsh-sam-agent-name{display:inline-block;flex:0 1 auto;min-width:0;max-width:32%;margin-left:6px;line-height:16px;color:var(--dsw-alias-label-tertiary);font-size:10px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
 .dsh-sam-active-title .dsh-sam-agent-name{line-height:15px;max-width:38%}
+.dsh-sam-stats-btn{flex:none;align-self:flex-start;margin-left:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);border-radius:6px;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:16px;white-space:nowrap;cursor:pointer;padding:2px 8px}
+.dsh-sam-stats-btn:hover,.dsh-sam-stats-btn-on{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dsh-sam-stats{order:0;display:flex;flex-direction:column;gap:8px;box-sizing:border-box;max-height:min(42vh,300px);overflow:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-layer-2);padding:10px 12px}
+.dsh-sam-stats-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.dsh-sam-stats-title{min-width:0;overflow-wrap:anywhere;font-size:12px;font-weight:600;line-height:17px;color:var(--dsw-alias-label-primary)}
+.dsh-sam-stats-cover{flex:none;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
+.dsh-sam-stats-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px}
+.dsh-sam-stats-item{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:11px;line-height:16px}
+.dsh-sam-stats-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary)}
+.dsh-sam-stats-value{flex:none;margin-left:auto;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary)}
+.dsh-sam-stats-empty,.dsh-sam-stats-note{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
+@media(max-width:560px){.dsh-sam-stats-grid{grid-template-columns:minmax(0,1fr)}}
 `

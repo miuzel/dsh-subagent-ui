@@ -102,7 +102,7 @@ const libSrc = (() => {
   return body.slice(0, exportsReturn) + 'return ' + body.slice(exportsReturn).replace(/^\s+return /, '')
 })()
 const footer = "    return {inject:['sessions','slots','locale'],apply}"
-const scopeSrc = src.replace(footer, `${footer.slice(0, -1)}, ActiveFloat, catalogEntriesOf, modeMap, childModeOf, externalRowsOf, deletedExternalOf, EXTERNAL_REMOVED_LIMIT, externalRemovedCap, externalRemovedAdd, sessionEntitiesOf, absentRowOf, promptPreviewAttach, promptApplyState, promptApplyTrigger, promptSetMode, promptRefreshKey, promptPreviewRefresh, promptDefaultModeOf, promptSetDefaultMode, promptMode, PROMPT_MODE_RAW, PROMPT_MODE_RENDERED, PROMPT_BLOCK_ATTR, PROMPT_TRIGGER_ATTR, PROMPT_HIDE_CLASS, PROMPT_TRIGGER_ON_CLASS}`)
+const scopeSrc = src.replace(footer, `${footer.slice(0, -1)}, ActiveFloat, catalogEntriesOf, modeMap, childModeOf, externalRowsOf, deletedExternalOf, EXTERNAL_REMOVED_LIMIT, externalRemovedCap, externalRemovedAdd, sessionEntitiesOf, absentRowOf, promptPreviewAttach, promptApplyState, promptApplyTrigger, promptSetMode, promptRefreshKey, promptPreviewRefresh, promptDefaultModeOf, promptSetDefaultMode, promptMode, PROMPT_MODE_RAW, PROMPT_MODE_RENDERED, PROMPT_BLOCK_ATTR, PROMPT_TRIGGER_ATTR, PROMPT_HIDE_CLASS, PROMPT_TRIGGER_ON_CLASS, aggregateStats, statsItems, statsUsageTitle, useExternalStatus}`)
 let api = null
 // The loader the SHIPPED copy was booted through; every control boot replaces
 // `window.__ModuleLoader__`, so each control restores this one afterwards.
@@ -268,11 +268,24 @@ assert.ok(src.includes('.dsh-sam-version{margin-left:auto;flex:none;white-space:
 const head = view.nodes.find(n => (n.props || {}).className === 'dsh-sam-head')
 assert.ok(head, 'the manager header renders')
 const headKids = head.props.children
-assert.strictEqual(headKids.length, 3, 'the header keeps [× close, title block] and appends exactly one badge; kids=' + headKids.length)
+assert.strictEqual(headKids.length, 4, 'the header keeps [× close, title block] and appends the stats toggle plus exactly one badge; kids=' + headKids.length)
 assert.strictEqual((headKids[0].props || {}).className, 'dsh-sam-close', 'the close button stays first (existing order unchanged)')
 assert.strictEqual((headKids[1].props || {}).style.flex, 1, 'the title block keeps the remaining width')
 assert.strictEqual((headKids[1].props || {}).style.minWidth, 0, 'the title block can still shrink on a narrow panel')
-const versionBadge = headKids[2]
+// g-042 C1: the 「统计」 toggle sits BETWEEN the title block and the version
+// badge, so the badge is still the last child (every claim below is unchanged)
+// and the two existing header buttons keep their exact positions.
+const statsToggle = headKids[2]
+assert.strictEqual((statsToggle.props || {}).className, 'dsh-sam-stats-btn', 'the stats toggle is the third header child; got=' + String((statsToggle.props || {}).className))
+assert.strictEqual(String(statsToggle.props.children), zh['stats.button'], 'the toggle carries the i18n label (icon included)')
+assert.ok(String(zh['stats.button']).includes('📊'), 'the label carries the 📊 icon')
+assert.strictEqual(statsToggle.props['aria-expanded'], false, 'collapsed by default: the card is not open before a click')
+assert.strictEqual(statsToggle.props['aria-controls'], 'dsh-sam-stats-body', 'the toggle names the card region it controls')
+assert.strictEqual(statsToggle.props.title, zh['stats.buttonTitle'], 'the tooltip is i18n, not a hard-coded string')
+assert.strictEqual(statsToggle.props['aria-label'], zh['stats.buttonTitle'], 'the accessible name carries the same i18n text')
+assert.ok(!view.nodes.some(n => (n.props || {}).id === 'dsh-sam-stats-body' || (n.props || {}).className === 'dsh-sam-stats'), 'COLLAPSED CONTROL: no card is rendered before the toggle is clicked')
+assert.strictEqual(view.nodes.filter(n => String((n.props || {}).className || '') === 'dsh-sam-stats-btn').length, 1, 'exactly one stats toggle')
+const versionBadge = headKids[3]
 assert.strictEqual((versionBadge.props || {}).className, 'dsh-sam-version', 'the badge is the last header child, i.e. right of the title row')
 assert.strictEqual(versionBadge.props.children, 'ver: ' + PACKAGE_VERSION, 'the badge text is the injected constant, not a hard-coded version')
 assert.strictEqual(versionBadge.props.title, 'ver: ' + PACKAGE_VERSION, 'the tooltip carries the same version')
@@ -2406,5 +2419,362 @@ results.promptPreviewSwitch = {
 // reaching it means the harness passed: exit 0 explicitly, because the plugin's
 // pollers leave live timers behind and the event loop would otherwise never
 // drain. A failing run throws first and keeps its non-zero status.
+// 12. g-042 — THE RANGE AGGREGATE CARD ("统计"). One toggle in the panel header
+//     opens an in-panel card over the row set the list already renders: the
+//     source is `allRows` (every filter applied, the pagination slice NOT
+//     applied), so a page flip and the batch selection cannot move a number, and
+//     the aggregation is a pure render-time derivation (no accumulator, no
+//     timer). Every metric is asserted against its own oracle, and each check is
+//     paired with a control that turns red if the rule is broken.
+{
+  storedPrefs = null
+  cells = {}; childCells = new Map()
+  ledgerPayload = { ok: true, active: [], ended: [] }
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, active: [], ended: [] }) })
+  const trText = (key, params) => {
+    const template = zh[key] !== undefined ? zh[key] : '<' + key + '>'
+    return params ? template.replace(/\{(\w+)\}/g, (_, name) => String(params[name] === undefined ? '{' + name + '}' : params[name])) : template
+  }
+  const enText = (key, params) => {
+    const template = en[key] !== undefined ? en[key] : '<' + key + '>'
+    return params ? template.replace(/\{(\w+)\}/g, (_, name) => String(params[name] === undefined ? '{' + name + '}' : params[name])) : template
+  }
+  const statRow = (id, extra) => Object.assign({ id, parentId: 'p1', origin: 'subagent', title: id, cwd: '/work', updatedAt: Date.now(), running: false }, extra || {})
+  const statFixture = (list, externalEntries) => {
+    const byId = { p1: parent }
+    for (const row of list) byId[row.id] = row
+    const fixture = { byId, current: 'p1' }
+    if (externalEntries && externalEntries.length) fixture.projectionsBySession = { p1: { values: { subagentCatalog: externalEntries } } }
+    return fixture
+  }
+  const statsCardOf = view => view.nodes.find(n => (n.props || {}).className === 'dsh-sam-stats')
+  const isStatsToggleClass = value => typeof value === 'string' && value.split(' ').includes('dsh-sam-stats-btn')
+  const statsToggleOf = view => view.nodes.find(n => isStatsToggleClass((n.props || {}).className))
+  const textOf = node => {
+    if (node === null || node === undefined || node === true || node === false) return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(textOf).join(' ')
+    return textOf((node.props || {}).children)
+  }
+  const cardTextOf = view => textOf(statsCardOf(view))
+  const statsCellsOf = view => view.nodes.filter(n => (n.props || {}).className === 'dsh-sam-stats-item').map(n => {
+    const kids = (n.props || {}).children || []
+    return [textOf(kids[0]), textOf(kids[1])]
+  })
+  const cellMapOf = view => {
+    const map = {}
+    for (const [label, value] of statsCellsOf(view)) map[label] = value
+    return map
+  }
+  const openCard = async (fixture, options) => {
+    const merged = Object.assign({}, options || {}, { open: true })
+    let view = await commit(fixture, merged, true)
+    const toggle = statsToggleOf(view)
+    assert.ok(toggle, 'g-042: the stats toggle renders while the panel is open')
+    toggle.props.onClick()
+    return commit(fixture, merged)
+  }
+  const searchInputOf = view => view.nodes.find(n => n.tag === 'input' && String((n.props || {}).placeholder) === zh['searchPlaceholder'])
+  // ---- C1 + C3: the toggle, and the single-row oracle -----------------------
+  // One row whose numbers exercise every segment. `ttftSteps: 1` keeps the
+  // first-token MEAN equal to the row's own TTFT, which is what the oracle line
+  // reports; the >=60s duration form is asserted separately in C6 because the
+  // range card deliberately applies the goal's 1m23s rule there.
+  const oracleRow = statRow('session-oracle', {
+    projectionValues: {
+      tokenUsage: { uncachedInputTokens: 2000, cacheReadTokens: 2500, cacheWriteTokens: 500, outputTokens: 5000 },
+      sessionStats: { turns: 2, steps: 5, llmMs: 40000, toolMs: 5000, ttftMs: 900, ttftSteps: 1, decodeMs: 2000, decodeTokens: 250 },
+      subagentTiming: { settledMs: 12000, lastTurnCompleted: true },
+    },
+  })
+  const oracleState = statFixture([oracleRow])
+  let view = await commit(oracleState, { open: true }, true)
+  assert.strictEqual(statsToggleOf(view).props['aria-expanded'], false, 'C1: the card is collapsed by default')
+  assert.ok(!statsCardOf(view), 'C1 CONTROL: no card exists before the click')
+  statsToggleOf(view).props.onClick()
+  view = await commit(oracleState, { open: true })
+  assert.ok(statsCardOf(view), 'C1: a click opens the in-panel card')
+  assert.strictEqual(statsCardOf(view).tag, 'section', 'C1: the card is an in-panel section, not a second popover/dialog')
+  assert.strictEqual(statsCardOf(view).props.id, 'dsh-sam-stats-body', 'C1: the card carries the id the toggle names')
+  assert.strictEqual(statsCardOf(view).props.role, 'region', 'C1: the card is a labelled region')
+  assert.strictEqual(statsCardOf(view).props['aria-label'], zh['stats.region'], 'C1: the region is announced with an i18n name')
+  assert.strictEqual(statsToggleOf(view).props['aria-expanded'], true, 'C1: the toggle reports the open state')
+  assert.strictEqual(view.nodes.filter(n => (n.props || {}).className === 'dsh-sam-stats').length, 1, 'C1: exactly one card')
+  assert.strictEqual(view.nodes.filter(n => isStatsToggleClass((n.props || {}).className)).length, 1, 'C1: the header keeps exactly one toggle')
+  const cardText = cardTextOf(view)
+  assert.ok(cardText.includes(trText('stats.title', { scope: zh['scope.currentWorkspace'], count: 1 })), 'C2: the title names the range and the row count; text=' + cardText.slice(0, 120))
+  assert.ok(cardText.includes(trText('stats.coverage', { withData: 1, total: 1 })), 'C10: the coverage line reports measured rows')
+  const oracleCells = cellMapOf(view)
+  const usageTitle = api.statsUsageTitle(trText, oracleRow)
+  const oracleValue = marker => {
+    const line = usageTitle.split('\n').find(x => x.includes(marker))
+    assert.ok(line, 'oracle line for ' + marker + ' exists')
+    return line.slice(line.lastIndexOf(': ') + 2)
+  }
+  assert.strictEqual(oracleCells[zh['stats.r.billed']], oracleValue('Billed input'), 'C3: billed equals the row tooltip')
+  assert.strictEqual(oracleCells[zh['stats.r.output']], oracleValue('Output'), 'C3: output equals the row tooltip')
+  assert.strictEqual(oracleCells[zh['stats.r.totalTokens']], oracleValue('Total'), 'C3: the token total equals the row tooltip')
+  assert.strictEqual(oracleCells[zh['stats.r.hit']], oracleValue('Cache hit'), 'C3: the cache-hit share equals the row tooltip')
+  assert.strictEqual(oracleCells[zh['stats.r.tps']], oracleValue('TPS'), 'C3: the tps equals the row tooltip')
+  assert.strictEqual(oracleCells[zh['stats.r.llm']], oracleValue('LLM time'), 'C3: the model time equals the row tooltip')
+  assert.strictEqual(oracleCells[zh['stats.r.tool']], oracleValue('Tool time'), 'C3: the tool time equals the row tooltip')
+  assert.strictEqual(oracleCells[zh['stats.r.ttft']], oracleValue('TTFT'), 'C3: the first-token mean equals the row tooltip (ttftSteps=1)')
+  assert.strictEqual(oracleCells[zh['stats.r.decode']], '2.0s', 'C6: the decode window is its own列, not the model time')
+  assert.strictEqual(oracleCells[zh['stats.r.total']], '1', 'C3: one row in range')
+  assert.strictEqual(oracleCells[zh['stats.r.running']], '0', 'C3: no running row')
+  assert.strictEqual(oracleCells[zh['stats.r.ended']], '1', 'C3: the terminal row is counted as ended')
+  assert.strictEqual(oracleCells[zh['stats.r.unknown']], '0', 'C3: a verdict exists, so nothing is unavailable')
+  assert.strictEqual(oracleCells[zh['stats.r.success']], trText('stats.successPlain', { percent: '100', ok: 1, decided: 1 }), 'C7: a normal end is 100% over 1/1')
+  // C1: the same control collapses it again.
+  statsToggleOf(view).props.onClick()
+  view = await commit(oracleState, { open: true })
+  assert.ok(!statsCardOf(view), 'C1: the same button collapses the card')
+  results.g042Toggle = { opens: true, collapses: true, oracle: 'tooltip-equal' }
+  // ---- C2: the source is allRows, not the page slice ------------------------
+  const manyRows = []
+  for (let i = 0; i < 45; i += 1) {
+    manyRows.push(statRow('session-many-' + i, {
+      title: 'many ' + i,
+      updatedAt: Date.now() - (i + 1) * 1000,
+      projectionValues: {
+        tokenUsage: { uncachedInputTokens: 60, cacheReadTokens: 30, cacheWriteTokens: 10, outputTokens: 10 },
+        sessionStats: { llmMs: 1000, toolMs: 500, ttftMs: 300, ttftSteps: 1, decodeMs: 1000, decodeTokens: 100 },
+      },
+    }))
+  }
+  const manyState = statFixture(manyRows)
+  view = await commit(manyState, { open: true }, true)
+  const pageText = view.text.join(' ')
+  assert.ok(pageText.includes(trText('summary.showing', { shown: 40, total: 45 })), 'fixture: the list is paginated at 40 of 45')
+  statsToggleOf(view).props.onClick()
+  view = await commit(manyState, { open: true })
+  const beforePage = cardTextOf(view)
+  const beforeCells = cellMapOf(view)
+  assert.strictEqual(beforeCells[zh['stats.r.total']], '45', 'C2: the card counts every row in range, not the rendered page')
+  assert.ok(beforePage.includes(trText('stats.coverage', { withData: 45, total: 45 })), 'C10: coverage counts the whole range')
+  const moreButton = view.nodes.find(n => (n.props || {}).className === 'dsh-sam-more')
+  assert.ok(moreButton, 'fixture: the load-more control renders')
+  moreButton.props.onClick()
+  view = await commit(manyState, { open: true })
+  assert.ok(view.text.join(' ').includes(trText('summary.showing', { shown: 45, total: 45 })), 'fixture: load-more rendered the remaining rows')
+  assert.strictEqual(cardTextOf(view), beforePage, 'C2: a page flip does not change a single number')
+  const batchButton = view.nodes.find(n => typeof (n.props || {}).className === 'string' && (n.props || {}).className.split(' ').includes('dsh-sam-batch-btn'))
+  assert.ok(batchButton, 'fixture: the batch control renders')
+  batchButton.props.onClick()
+  view = await commit(manyState, { open: true })
+  const selectAll = view.nodes.find(n => n.tag === 'button' && String((n.props || {}).children) === zh['selectAll'])
+  assert.ok(selectAll, 'fixture: the select-all control renders in batch mode')
+  selectAll.props.onClick()
+  view = await commit(manyState, { open: true })
+  assert.strictEqual(cardTextOf(view), beforePage, 'C2: the batch selection never participates in the aggregate')
+  const fullAggregate = api.aggregateStats(manyRows, trText)
+  const pageAggregate = api.aggregateStats(manyRows.slice(0, 40), trText)
+  assert.notStrictEqual(fullAggregate.billed, pageAggregate.billed, 'C2 CONTROL: a page-sized sample would be a different number')
+  assert.notStrictEqual(fullAggregate.total, pageAggregate.total, 'C2 CONTROL: the total would be the page size')
+  searchInputOf(view).props.onChange({ target: { value: 'many 7' } })
+  view = await commit(manyState, { open: true })
+  const searchCells = cellMapOf(view)
+  assert.strictEqual(searchCells[zh['stats.r.total']], '1', 'C2: a search narrows the aggregate immediately, without reopening the card')
+  assert.ok(cardTextOf(view).includes(trText('stats.title', { scope: zh['scope.currentWorkspace'], count: 1 })), 'C2: the title follows the new range')
+  assert.strictEqual(searchCells[zh['stats.r.billed']], '100', 'C2: the token sum follows the searched range')
+  results.g042Range = { pageInvariant: true, batchExcluded: true, searchLive: true }
+  // ---- C4: token arithmetic, hit denominator, zero denominator ------------
+  assert.strictEqual(oracleCells[zh['stats.r.billed']], '5.0k', 'C4: billed = uncached+cacheRead+cacheWrite = 5.0k')
+  assert.strictEqual(oracleCells[zh['stats.r.totalTokens']], '10.0k', 'C4: total = billed+output = 10.0k')
+  assert.strictEqual(oracleCells[zh['stats.r.hit']], '50%', 'C4: hit = ΣcacheRead/Σbilled = 2500/5000')
+  assert.notStrictEqual(oracleCells[zh['stats.r.hit']], '25%', 'C4 CONTROL: the total is NOT the hit denominator (that would read 25%)')
+  assert.ok(oracleCells[zh['stats.r.output']] === '5.0k', 'C4: output is its own bucket, never folded into billed')
+  const zeroDenomRow = statRow('session-zero', {
+    projectionValues: {
+      tokenUsage: { uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 100 },
+      sessionStats: { llmMs: 1000, decodeMs: 1000, decodeTokens: 10 },
+      subagentTiming: { settledMs: 10, lastTurnCompleted: true },
+    },
+  })
+  view = await openCard(statFixture([zeroDenomRow]))
+  const zeroCells = cellMapOf(view)
+  assert.strictEqual(zeroCells[zh['stats.r.output']], '100', 'C4: the output bucket survives a zero prompt side')
+  assert.strictEqual(zeroCells[zh['stats.r.billed']], '0', 'C4: a known zero prompt side reads 0, not a blank')
+  assert.strictEqual(zeroCells[zh['stats.r.hit']], undefined, 'C4: a zero denominator omits the hit segment')
+  assert.ok(!cardTextOf(view).includes('NaN') && !cardTextOf(view).includes('Infinity'), 'C4: no NaN/Infinity on a zero denominator')
+  results.g042Tokens = { billedFormula: true, hitDenominator: 'billed', zeroOmitted: true }
+  // ---- C5: the tps is WEIGHTED, never the mean of the per-row speeds -------
+  // A = 1000 tok / 1000 ms (1000 tps), B = 100 tok / 10000 ms (10 tps).
+  // Weighted: 1100 tok / 11 s = 100 tps. Arithmetic mean: 505 tps. A "mean of
+  // the rates" bug therefore cannot hide behind rounding.
+  const tpsA = statRow('session-tps-a', { projectionValues: { sessionStats: { decodeMs: 1000, decodeTokens: 1000 }, subagentTiming: { settledMs: 1, lastTurnCompleted: true } } })
+  const tpsB = statRow('session-tps-b', { projectionValues: { sessionStats: { decodeMs: 10000, decodeTokens: 100 }, subagentTiming: { settledMs: 1, lastTurnCompleted: true } } })
+  view = await openCard(statFixture([tpsA, tpsB]))
+  const tpsCells = cellMapOf(view)
+  assert.strictEqual(tpsCells[zh['stats.r.tps']], trText('stats.tps', { tps: '100' }), 'C5: ΣdecodeTokens/(ΣdecodeMs/1000) = 1100/11 = 100 tps')
+  assert.notStrictEqual(tpsCells[zh['stats.r.tps']], trText('stats.tps', { tps: '505' }), 'C5 CONTROL: the arithmetic mean (505 tps) must not appear')
+  assert.notStrictEqual(tpsCells[zh['stats.r.tps']], trText('stats.tps', { tps: '0.5' }), 'C5 CONTROL: the inverted-rate mean (0.5 tps) must not appear')
+  assert.strictEqual(tpsCells[zh['stats.r.decode']], '11s', 'C5: the decode window is the weighted Σ, not a mean')
+  const noWindow = statRow('session-nowindow', { projectionValues: { sessionStats: { decodeMs: 0, decodeTokens: 500, llmMs: 2000 }, subagentTiming: { settledMs: 1, lastTurnCompleted: true } } })
+  view = await openCard(statFixture([noWindow]))
+  const noWindowCells = cellMapOf(view)
+  assert.strictEqual(noWindowCells[zh['stats.r.tps']], undefined, 'C5: decodeMs <= 0 omits the tps segment')
+  assert.strictEqual(noWindowCells[zh['stats.r.decode']], undefined, 'C5: a non-positive decode window omits its own segment too')
+  assert.strictEqual(noWindowCells[zh['stats.r.llm']], '2.0s', 'C5: the other timing segments are unaffected')
+  results.g042Tps = { weighted: 100, arithmeticRejected: 505, nonPositiveOmitted: true }
+  // ---- C6: the time breakdown and the >=60s form ---------------------------
+  const timeRows = [
+    statRow('session-t1', { projectionValues: { sessionStats: { llmMs: 30000, toolMs: 1000, ttftMs: 3000, ttftSteps: 1, decodeMs: 1000, decodeTokens: 100 }, subagentTiming: { settledMs: 1, lastTurnCompleted: true } } }),
+    statRow('session-t2', { projectionValues: { sessionStats: { llmMs: 20000, toolMs: 2000, ttftMs: 1000, ttftSteps: 9, decodeMs: 2000, decodeTokens: 200 }, subagentTiming: { settledMs: 1, lastTurnCompleted: false } } }),
+    statRow('session-t3', { projectionValues: { sessionStats: { llmMs: 33000, decodeMs: 8000, decodeTokens: 200 }, subagentTiming: { settledMs: 1, lastTurnCompleted: true } } }),
+  ]
+  view = await openCard(statFixture(timeRows))
+  const timeCells = cellMapOf(view)
+  assert.strictEqual(timeCells[zh['stats.r.llm']], '1m23s', 'C6: ΣllmMs = 83000 reads as 1m23s')
+  assert.notStrictEqual(timeCells[zh['stats.r.llm']], '83s', 'C6 CONTROL: the >=60s form is not the plain-seconds form')
+  assert.strictEqual(timeCells[zh['stats.r.tool']], '3.0s', 'C6: ΣtoolMs = 3000 stays in the sub-minute form')
+  assert.strictEqual(timeCells[zh['stats.r.decode']], '11s', 'C6: ΣdecodeMs = 11000')
+  assert.strictEqual(timeCells[zh['stats.r.ttft']], '0.4s', 'C6: ΣttftMs/ΣttftSteps = 4000/10 = 400 ms')
+  assert.notStrictEqual(timeCells[zh['stats.r.ttft']], '1.6s', 'C6 CONTROL: the mean of the two row means (1.6s) must not appear')
+  assert.strictEqual(timeCells[zh['stats.r.tps']], trText('stats.tps', { tps: '45' }), 'C6: 500 tok over 11000 ms is 45 tps')
+  results.g042Time = { llm: '1m23s', tool: '3.0s', decode: '11.0s', ttftWeighted: '0.4s' }
+  // ---- C7: the success denominator ----------------------------------------
+  const runningVerdict = statRow('session-run', { running: true, projectionValues: { sessionTiming: undefined, subagentTiming: { settledMs: 1, lastTurnCompleted: true } } })
+  const normalRow = statRow('session-ok', { projectionValues: { subagentTiming: { settledMs: 1, lastTurnCompleted: true } } })
+  const abortedRow = statRow('session-bad', { projectionValues: { subagentTiming: { settledMs: 1, lastTurnCompleted: false } } })
+  view = await openCard(statFixture([runningVerdict, normalRow, abortedRow]))
+  const successCells = cellMapOf(view)
+  assert.strictEqual(successCells[zh['stats.r.success']], trText('stats.successPlain', { percent: '50', ok: 1, decided: 2 }), 'C7: 1 of 2 terminal rows = 50%（1/2）')
+  assert.ok(successCells[zh['stats.r.success']].includes('1/2'), 'C7: the denominator is shown')
+  assert.notStrictEqual(successCells[zh['stats.r.success']], trText('stats.successPlain', { percent: '66.7', ok: 2, decided: 3 }), 'C7 CONTROL: a running row with a stale verdict never enters the denominator')
+  const wideRows = []
+  for (let i = 0; i < 14; i += 1) wideRows.push(statRow('session-w-ok-' + i, { projectionValues: { subagentTiming: { settledMs: 1, lastTurnCompleted: true } } }))
+  for (let i = 0; i < 2; i += 1) wideRows.push(statRow('session-w-bad-' + i, { projectionValues: { subagentTiming: { settledMs: 1, lastTurnCompleted: false } } }))
+  for (let i = 0; i < 3; i += 1) wideRows.push(statRow('session-w-none-' + i, { projectionValues: {} }))
+  wideRows.push(statRow('session-w-run', { running: true, projectionValues: { subagentTiming: { settledMs: 1 } } }))
+  view = await openCard(statFixture(wideRows))
+  const wideCells = cellMapOf(view)
+  assert.strictEqual(wideCells[zh['stats.r.success']], trText('stats.successDetail', { percent: '87.5', ok: 14, decided: 16, unknown: 3 }), 'C7: 14/16 with 3 unavailable reads exactly')
+  assert.ok(wideCells[zh['stats.r.success']].includes('87.5'), 'C7: the percent is shown')
+  assert.ok(wideCells[zh['stats.r.success']].includes('14/16'), 'C7: the denominator is shown')
+  assert.ok(wideCells[zh['stats.r.success']].includes('3'), 'C7: the unavailable count is shown')
+  assert.strictEqual(wideCells[zh['stats.r.running']], '1', 'C7: the running row is still counted in the scale')
+  results.g042Success = { half: '50% 1/2', runningExcluded: true, wide: '87.5% 14/16 +3' }
+  // ---- C8: an older host (no lastTurnCompleted) degrades to 不可得 ----------
+  const oldHostRows = [
+    statRow('session-old-1', { projectionValues: { subagentTiming: { settledMs: 4000 } } }),
+    statRow('session-old-2', { projectionValues: { subagentTiming: { settledMs: 5000 } } }),
+    statRow('session-old-3', {}),
+  ]
+  view = await openCard(statFixture(oldHostRows))
+  const oldCells = cellMapOf(view)
+  const oldText = cardTextOf(view)
+  assert.strictEqual(oldCells[zh['stats.r.success']], zh['stats.unavailable'], 'C8: no verdict => the success segment reads 不可得')
+  assert.ok(!oldText.includes('0%'), 'C8 CONTROL: absence is never rendered as 0%')
+  assert.ok(!oldText.includes('100%'), 'C8 CONTROL: absence is never rendered as 100%')
+  assert.strictEqual(oldCells[zh['stats.r.ended']], '0', 'C8: an ended row with no verdict is not upgraded to "ended"')
+  assert.strictEqual(oldCells[zh['stats.r.unknown']], '3', 'C8: all three rows land in the unavailable bucket')
+  assert.ok(!oldText.includes('NaN') && !oldText.includes('null') && !oldText.includes('undefined'), 'C8: no NaN/null/undefined leaks into the card')
+  results.g042Generational = { success: 'unavailable', noFalseVerdict: true }
+  // ---- C9: a missing bucket omits its segment; an empty range is empty -----
+  const noCacheWrite = statRow('session-partial', { projectionValues: { tokenUsage: { uncachedInputTokens: 10, cacheReadTokens: 5, outputTokens: 100 }, sessionStats: { llmMs: 1000 }, subagentTiming: { settledMs: 1, lastTurnCompleted: true } } })
+  view = await openCard(statFixture([noCacheWrite]))
+  const partialCells = cellMapOf(view)
+  const partialText = cardTextOf(view)
+  assert.strictEqual(partialCells[zh['stats.r.billed']], undefined, 'C9: an incomplete prompt side omits billed')
+  assert.strictEqual(partialCells[zh['stats.r.hit']], undefined, 'C9: it omits the hit share too')
+  assert.strictEqual(partialCells[zh['stats.r.totalTokens']], undefined, 'C9: it omits the token total')
+  assert.strictEqual(partialCells[zh['stats.r.output']], '100', 'C9: the independent output bucket still shows')
+  assert.ok(!/NaN|null|undefined/.test(partialText), 'C9: the omitted segment leaves no placeholder behind')
+  const withCacheWrite = statRow('session-full', { projectionValues: { tokenUsage: { uncachedInputTokens: 10, cacheReadTokens: 5, cacheWriteTokens: 0, outputTokens: 100 }, sessionStats: { llmMs: 1000 }, subagentTiming: { settledMs: 1, lastTurnCompleted: true } } })
+  view = await openCard(statFixture([withCacheWrite]))
+  const fullCells = cellMapOf(view)
+  assert.strictEqual(fullCells[zh['stats.r.billed']], '15', 'C9 CONTROL: restoring the bucket restores the segment (billed = 15)')
+  assert.strictEqual(fullCells[zh['stats.r.hit']], '33%', 'C9 CONTROL: the share is read again (5/15)')
+  const noDecode = statRow('session-nodecode', { projectionValues: { tokenUsage: { uncachedInputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 2 }, sessionStats: { llmMs: 1500, decodeMs: null, decodeTokens: 7 }, subagentTiming: { settledMs: 1, lastTurnCompleted: true } } })
+  view = await openCard(statFixture([noDecode]))
+  const noDecodeCells = cellMapOf(view)
+  assert.strictEqual(noDecodeCells[zh['stats.r.decode']], undefined, 'C9: a missing decodeMs omits the decode segment')
+  assert.strictEqual(noDecodeCells[zh['stats.r.tps']], undefined, 'C9: and the tps that depends on it')
+  assert.strictEqual(noDecodeCells[zh['stats.r.llm']], '1.5s', 'C9: the remaining time segments survive')
+  cells = {}; childCells = new Map()
+  view = await commit(statFixture([oracleRow]), { open: true }, true)
+  statsToggleOf(view).props.onClick()
+  view = await commit(statFixture([oracleRow]), { open: true })
+  searchInputOf(view).props.onChange({ target: { value: 'nothing matches this' } })
+  view = await commit(statFixture([oracleRow]), { open: true })
+  const emptyText = cardTextOf(view)
+  assert.ok(emptyText.includes(zh['stats.empty']), 'C9: an empty range renders the empty-state text')
+  assert.ok(!emptyText.includes('0/0'), 'C9 CONTROL: the empty state never renders 0/0')
+  assert.ok(!emptyText.includes('100%'), 'C9 CONTROL: the empty state never claims 100%')
+  assert.strictEqual(statsCellsOf(view).length, 0, 'C9: the empty state renders no metric cells at all')
+  results.g042Missing = { partialOmitted: true, restored: '15 / 33%', emptyState: true }
+  // ---- C10: coverage, averages over measured rows, external agents --------
+  const coverageRows = [
+    statRow('session-cov-1', { projectionValues: { tokenUsage: { uncachedInputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 10 }, sessionStats: { llmMs: 1000, decodeMs: 1000, decodeTokens: 1000, ttftMs: 500, ttftSteps: 1 }, subagentTiming: { settledMs: 1, lastTurnCompleted: true } } }),
+    statRow('session-cov-2', { projectionValues: { tokenUsage: { uncachedInputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 10 }, sessionStats: { llmMs: 1000, decodeMs: 10000, decodeTokens: 100, ttftMs: 1000, ttftSteps: 1 }, subagentTiming: { settledMs: 1, lastTurnCompleted: true } } }),
+    statRow('session-cov-3', { projectionValues: { tokenUsage: { uncachedInputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 10 }, sessionStats: { llmMs: 1000, decodeMs: 1000, decodeTokens: 200, ttftMs: 9000, ttftSteps: 1 }, subagentTiming: { settledMs: 1, lastTurnCompleted: false } } }),
+  ]
+  for (let i = 0; i < 15; i += 1) coverageRows.push(statRow('session-unmeasured-' + i, { title: 'unmeasured ' + i }))
+  const coverageState = statFixture(coverageRows, [
+    { id: 'ext-g042-a', createdAt: 1, mode: 'external', label: 'codex range task' },
+    { id: 'ext-g042-b', createdAt: 2, mode: 'external', label: 'claude range task' },
+  ])
+  view = await openCard(coverageState)
+  const coverageCells = cellMapOf(view)
+  const coverageText = cardTextOf(view)
+  assert.strictEqual(coverageCells[zh['stats.r.total']], '20', 'C10: the total counts every row in range')
+  assert.ok(coverageText.includes(trText('stats.coverage', { withData: 3, total: 20 })), 'C10: coverage reads 3/20 行有数据')
+  assert.notStrictEqual(coverageText.includes(trText('stats.coverage', { withData: 20, total: 20 })), true, 'C10 CONTROL: an unmeasured row is never counted as measured')
+  assert.strictEqual(coverageCells[zh['stats.r.tps']], trText('stats.tps', { tps: '108' }), 'C10: the average uses only the 3 measured rows (1300 tok / 12000 ms)')
+  assert.notStrictEqual(coverageCells[zh['stats.r.tps']], trText('stats.tps', { tps: '403' }), 'C10 CONTROL: the arithmetic mean of those 3 rows (403) must not appear')
+  assert.strictEqual(coverageCells[zh['stats.r.ttft']], '3.5s', 'C10: the first-token mean is 10500/3 ms over the same 3 rows')
+  assert.ok(coverageText.includes(trText('stats.externalNote', { count: 2 })), 'C10: external agents are counted and marked as having no usage data')
+  assert.strictEqual(coverageCells[zh['stats.r.ended']], '3', 'C10: only the measured terminal rows count as ended')
+  assert.strictEqual(coverageCells[zh['stats.r.unknown']], '17', 'C10: the 15 unmeasured rows and the 2 edge-less external runs are both 状态不可得, never ended')
+  results.g042Coverage = { withData: '3/20', tps: '108', external: 'no usage data' }
+  // ---- C11: pure, stateless, no timer ------------------------------------
+  const aggregateSrc = Function.prototype.toString.call(api.aggregateStats)
+  const itemsSrc = Function.prototype.toString.call(api.statsItems)
+  assert.ok(aggregateSrc.length > 100, 'C11: the aggregate is a real function in the bundle')
+  for (const forbidden of ['setInterval', 'setTimeout', 'fetch(', 'Math.random']) {
+    assert.ok(!aggregateSrc.includes(forbidden), 'C11: aggregateStats schedules nothing (' + forbidden + ')')
+    assert.ok(!itemsSrc.includes(forbidden), 'C11: statsItems schedules nothing (' + forbidden + ')')
+  }
+  assert.ok(!aggregateSrc.includes('Date.now'), 'C11: the aggregate reads no clock, so equal rows always give equal numbers')
+  // CONTROL: the same scan of the poller DOES find a timer, so the check above
+  // is not an always-green pattern.
+  assert.ok(Function.prototype.toString.call(api.useExternalStatus).includes('setInterval'), 'C11 CONTROL: the timer scan has teeth (the external poller is detected)')
+  const rowsForPurity = [tpsA, tpsB, oracleRow]
+  assert.deepStrictEqual(api.aggregateStats(rowsForPurity, trText), api.aggregateStats(rowsForPurity, trText), 'C11: the same row set aggregates to the same numbers')
+  assert.deepStrictEqual(api.aggregateStats([...rowsForPurity].reverse(), trText), api.aggregateStats(rowsForPurity, trText), 'C11: order cannot change the result — there is no accumulator')
+  view = await openCard(statFixture(rowsForPurity))
+  const firstPaint = cardTextOf(view)
+  view = await commit(statFixture(rowsForPurity), { open: true })
+  assert.strictEqual(cardTextOf(view), firstPaint, 'C11: a re-render on the same rows re-derives the identical card')
+  results.g042Purity = { noTimer: 'aggregate+items', control: 'poller detected', orderIndependent: true }
+  // ---- C12: i18n symmetry + the English card ------------------------------
+  const newKeys = Object.keys(zh).filter(key => key === 'stats.button' || key === 'stats.region' || key.startsWith('stats.r.') || key === 'stats.coverage' || key === 'stats.empty' || key === 'stats.noData' || key === 'stats.externalNote' || key === 'stats.percent' || key === 'stats.title' || key === 'stats.unavailable' || key === 'stats.successDetail' || key === 'stats.successPlain' || key === 'stats.buttonTitle')
+  assert.ok(newKeys.length >= 26, 'C12: the fixes added the whole key family; keys=' + newKeys.length)
+  // Pure format keys are identical in both languages by design; every key that
+  // carries words must actually be translated.
+  const formatOnly = new Set(['stats.percent'])
+  for (const key of newKeys) {
+    assert.strictEqual(typeof en[key], 'string', 'C12: en carries ' + key)
+    assert.ok(en[key].length > 0, 'C12: en[' + key + '] is not empty')
+    if (!formatOnly.has(key)) assert.notStrictEqual(en[key], zh[key], 'C12: en[' + key + '] is really translated')
+  }
+  for (const key of formatOnly) assert.ok(newKeys.includes(key), 'C12: the format-only key ' + key + ' exists in both dictionaries as well')
+  assert.deepStrictEqual(Object.keys(zh), Object.keys(en), 'C12: zh/en key sets and order stay identical')
+  cells = {}; childCells = new Map()
+  let enView = await commit(oracleState, { open: true, t: enText }, true)
+  statsToggleOf(enView).props.onClick()
+  enView = await commit(oracleState, { open: true, t: enText })
+  const enCells = cellMapOf(enView)
+  const enCardText = cardTextOf(enView)
+  assert.strictEqual(statsToggleOf(enView).props.children, en['stats.button'], 'C12: the toggle switches language with the host')
+  assert.strictEqual(enCells[en['stats.r.total']], '1', 'C12: the English card renders its scale row')
+  assert.strictEqual(enCells[en['stats.r.billed']], '5.0k', 'C12: the English card renders the token row')
+  assert.ok(enCells[en['stats.r.success']].includes('1/1'), 'C12: the English success row keeps its denominator')
+  assert.ok(!enCardText.includes('<stats.'), 'C12: no missing-key placeholder reaches the card in English')
+  assert.strictEqual(statsCardOf(enView).props['aria-label'], en['stats.region'], 'C12: the English region label is announced, not silently zh')
+  results.g042I18n = { keys: newKeys.length, enComplete: true }
+}
+
 console.log(JSON.stringify(results, null, 1))
 process.exit(0)

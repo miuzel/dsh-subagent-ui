@@ -635,6 +635,52 @@ export interface ActiveFloatProps {
   openAside?: ((address: string) => boolean) | null
 }
 
+/**
+ * The range aggregate behind the manager's 「统计」 card: one pure projection of
+ * the row set the panel already renders (`allRows` — every filter applied, the
+ * pagination slice NOT applied), so paging and batch selection can never change
+ * a number. A metric whose inputs the host did not publish is absent from this
+ * object; it is never 0, NaN or a mean over a different population.
+ */
+export interface RangeStats {
+  total: number
+  running: number
+  ended: number
+  /* Rows whose state no projection determines (an external run with no edge, or
+     a local child whose host publishes no turn verdict). */
+  unknown: number
+  /* Rows carrying a `sessionStats` projection: the denominator of every average
+     below, shown as「N/M 行有数据」. */
+  withData: number
+  /* External executions in range. They count in `total` and in the state
+     buckets, and contribute no usage/time sample at all. */
+  external: number
+  /* Token sums over the rows whose probe side AND output bucket are complete. */
+  billed?: number
+  output?: number
+  totalTokens?: number
+  /* The official cache-hit share (`cacheHitText`), or null when billed = 0. */
+  hit?: string | null
+  llmMs?: number
+  toolMs?: number
+  /* Weighted mean decode window, and `tps` = ΣdecodeTokens / (ΣdecodeMs / 1000)
+     formatted by the existing `tpsText`; omitted when the window is non-positive. */
+  decodeMs?: number
+  tps?: string | null
+  /* ΣttftMs / ΣttftSteps over the rows that reported both. */
+  ttftAvgMs?: number
+  /* Success over the terminal-determinate rows only: `running` never counts, and
+     a row without a verdict goes to `unavailable` instead of being guessed. */
+  success: { ok: number; decided: number; unavailable: number; percent: string | null }
+}
+
+/** One label/value cell of the range card. */
+export interface StatsItem {
+  key: string
+  label: string
+  value: string
+}
+
 export interface ManagerProps {
   t: Tr
   useSessions: <T>(selector: (state: SessionState) => T, equal?: (a: T, b: T) => boolean) => T
